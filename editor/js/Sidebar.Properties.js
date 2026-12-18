@@ -60,7 +60,8 @@ function SidebarProperties( editor ) {
 			geometryTab.setHidden( true );
 			materialTab.setHidden( true );
 			scriptTab.setHidden( true );
-			// overwrite selected tab state
+			// overwrite the selected tab state
+			container.select( 'objectTab' );
 			return;
 
 		} else {
@@ -80,21 +81,21 @@ function SidebarProperties( editor ) {
 
 		// scriptTab.setHidden( object === editor.camera );
 
-		// set active tab
-
-		if ( container.selected === 'geometryTab' ) {
-
-			container.select( geometryTab.isHidden() ? 'objectTab' : 'geometryTab' );
-
-		} else if ( container.selected === 'materialTab' ) {
-
-			container.select( materialTab.isHidden() ? 'objectTab' : 'materialTab' );
-
-		} else if ( container.selected === 'scriptTab' ) {
-
-			container.select( scriptTab.isHidden() ? 'objectTab' : 'scriptTab' );
-
-		}
+		// set an active tab
+		//
+		// if ( container.selected === 'geometryTab' ) {
+		//
+		// 	container.select( geometryTab.isHidden() ? 'objectTab' : 'geometryTab' );
+		//
+		// } else if ( container.selected === 'materialTab' ) {
+		//
+		// 	container.select( materialTab.isHidden() ? 'objectTab' : 'materialTab' );
+		//
+		// } else if ( container.selected === 'scriptTab' ) {
+		//
+		// 	container.select( scriptTab.isHidden() ? 'objectTab' : 'scriptTab' );
+		//
+		// }
 
 	}
 

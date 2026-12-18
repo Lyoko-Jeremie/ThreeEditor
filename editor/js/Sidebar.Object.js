@@ -393,6 +393,8 @@ function SidebarObject( editor ) {
 	//      simple_or_concaveMesh   concaveMesh
 	//      simple_or_hull          hull
 	//      simple_or_HACD          hacd
+	//      simple_or_VHACD         vhacd
+	//      simple_or_GImpact       gimpact
 	//      simple_or_BoundingBox
 	//      BoundingBox
 	//      None                    no physics
@@ -402,6 +404,7 @@ function SidebarObject( editor ) {
 		simple_or_hull: '简单形体或hull生成',
 		simple_or_HACD: '简单形体或 HACD 自动生成',
 		simple_or_VHACD: '简单形体或 V-HACD 自动生成',
+		simple_or_GImpact: '简单形体或 GImpact 生成',
 		simple_or_Simplify_convexMesh: '简易形体或 裁剪 convex Mesh',
 		simple_or_BoundingBox: '简易形体或 包围盒 生成',
 		BoundingBox: '包围盒',

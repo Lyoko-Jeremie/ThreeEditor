@@ -603,8 +603,8 @@ function SidebarObject( editor ) {
 
 	// ==================== 吊装（可吊装物体，isLiftable） ====================
 	// 注意：isLiftable 只允许设置在“没有 isFly / isLiftPoint / isLiftable 祖先”的对象上（防止嵌套与误配）；
-	// 附属参数（liftMass / liftGrabMode / liftCcdRadius）只在选中 isLiftable 根自身时显示并生效。
-	// 这些 userData 字段的可选/默认行为与引擎侧保持一致：缺省 liftMass=1kg、liftGrabMode=near、CCD 半径=碰撞包围盒外接球。
+	// 根上只保留“可吊装物体”（isLiftable）与“吊装质量”（liftMass，缺省 1kg）。
+	// 抓取模式与 CCD 代理球半径不是根属性，而是挂点球（isLiftPoint）自己的属性（见下方挂点球属性区块）。
 
 	const isLiftableRow = new UIRow();
 	const isLiftableBox = new UICheckbox().onChange( function () {
@@ -628,7 +628,7 @@ function SidebarObject( editor ) {
 	isLiftableRow.add( new UIText( '可吊装物体' ).setClass( 'Label' ), isLiftableBox );
 	container.add( isLiftableRow );
 
-	// 吊装数值输入（liftMass / liftCcdRadius）：空串表示删除该字段使用默认值；非数字或 <=0 的输入被忽略并恢复显示
+	// 吊装质量输入（liftMass）：空串表示删除该字段使用默认值；非数字或 <=0 的输入被忽略并恢复显示
 	function onLiftNumberChange( input, key, label ) {
 		return function () {
 			const selected = editor.selected;
@@ -669,37 +669,43 @@ function SidebarObject( editor ) {
 	liftMassRow.add( new UIText( '吊装质量 (kg)' ).setClass( 'Label' ), liftMass );
 	container.add( liftMassRow );
 
-	const liftGrabModeRow = new UIRow();
-	const liftGrabMode = new UISelect().setOptions( {
+	// ==================== 挂点球属性（isLiftPoint） ====================
+	// 抓取模式与 CCD 代理球半径都是挂点球自己的属性（只对吊物挂点球生效，飞机挂点球隐藏）：
+	// - 抓取模式：near/static，写挂点球 userData.liftGrabMode，缺省 near；
+	// - CCD 代理球半径：不由用户手动输入，直接等于挂点球的大小（世界半径，吊物取所有挂点球的最大值），
+	//   这里只读显示本球当前世界半径，并提示直接调整球的大小即可。
+	const liftPointGrabModeRow = new UIRow();
+	const liftPointGrabMode = new UISelect().setOptions( {
 		near: '最近点（near）',
 		static: '上下极点（static）',
 	} ).onChange( function () {
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined || selected.userData?.isLiftPoint !== true ) return;
 		try {
 			const userData = JSON.parse( objectUserData.getValue() );
-			userData.liftGrabMode = liftGrabMode.getValue() === 'static' ? 'static' : 'near';
-			if ( JSON.stringify( editor.selected.userData ) != JSON.stringify( userData ) ) {
-				editor.execute( new SetValueCommand( editor, editor.selected, 'userData', userData ) );
+			userData.liftGrabMode = liftPointGrabMode.getValue() === 'static' ? 'static' : 'near';
+			if ( JSON.stringify( selected.userData ) != JSON.stringify( userData ) ) {
+				editor.execute( new SetValueCommand( editor, selected, 'userData', userData ) );
 				setTimeout( () => {
-					objectUserData.setValue( JSON.stringify( editor.selected.userData, undefined, 2 ) );
+					if ( editor.selected === selected ) objectUserData.setValue( JSON.stringify( editor.selected.userData, undefined, 2 ) );
 				}, 10 );
 			}
 		} catch ( exception ) {
 			console.warn( exception );
 		}
 	} );
-	liftGrabModeRow.add( new UIText( '抓取模式' ).setClass( 'Label' ), liftGrabMode );
-	container.add( liftGrabModeRow );
+	liftPointGrabModeRow.add( new UIText( '抓取模式' ).setClass( 'Label' ), liftPointGrabMode );
+	container.add( liftPointGrabModeRow );
 
-	const liftCcdRadiusRow = new UIRow();
-	const liftCcdRadius = new UIInput().setWidth( '150px' ).setFontSize( '12px' );
-	liftCcdRadius.onChange( onLiftNumberChange( liftCcdRadius, 'liftCcdRadius', 'CCD 代理球半径（m）' ) );
-	liftCcdRadius.dom.placeholder = '留空=包围盒外接球';
-	liftCcdRadiusRow.add( new UIText( 'CCD 代理球半径 (m)' ).setClass( 'Label' ), liftCcdRadius );
-	container.add( liftCcdRadiusRow );
+	const liftPointCcdInfoRow = new UIPanel();
+	liftPointCcdInfoRow.setStyle( 'margin-bottom', [ '0.5em' ] );
+	const liftPointCcdInfo = new UIDiv().setTextContent( 'CCD 代理球半径直接取挂点球的大小（多个挂点球取最大值），无需手动输入；直接调整球的大小即可。' );
+	liftPointCcdInfoRow.add( liftPointCcdInfo );
+	container.add( liftPointCcdInfoRow );
 
 	const liftLiftableReadmeRow = new UIPanel();
 	liftLiftableReadmeRow.setStyle( 'margin-bottom', [ '0.5em' ] );
-	liftLiftableReadmeRow.add( new UIDiv().setTextContent( '可吊装物体：首次抓取前冻结，首次抓取成功后转为动态刚体。抓取模式 near=两球球心连线在球面上的最近点，static=物体上下极点；吊装质量留空默认 1kg；CCD 代理球半径留空时按碰撞包围盒外接球自动计算。挂点球用“添加 → 吊装 → 添加挂载点球”创建（isLiftPoint + SphereGeometry），挂点球只作为挂点，不参与碰撞形状。' ) );
+	liftLiftableReadmeRow.add( new UIDiv().setTextContent( '可吊装物体：首次抓取前冻结，首次抓取成功后转为动态刚体。抓取模式 near=两球球心连线在球面上的最近点，static=物体上下极点；吊装质量留空默认 1kg。抓取模式与 CCD 代理球半径都是挂点球（isLiftPoint）自己的属性：选中吊物挂点球可设置抓取模式；CCD 代理球半径直接等于挂点球的大小（世界半径，多个挂点球取最大值），无需手动输入，直接调整球的大小即可。挂点球用“添加 → 吊装 → 添加挂载点球”创建（isLiftPoint + SphereGeometry），挂点球只作为挂点，不参与碰撞形状。' ) );
 	container.add( liftLiftableReadmeRow );
 
 	editor.signals.objectSelected.add( function ( object ) {
@@ -1314,12 +1320,33 @@ function SidebarObject( editor ) {
 		// 仅普通对象可勾选“可吊装物体”：已有 isFly / isLiftPoint / isLiftable 祖先的对象隐藏勾选框，防止误建嵌套/挂点球误标
 		const showMarkRow = ! isFly && ! isLiftPoint && ! hasLiftableAncestor;
 		const showProps = ! isFly && isLiftableSelf;
+		// 挂点球属性（抓取模式 / 只读 CCD 半径说明）只在选中吊物子树的挂点球（isLiftPoint，且不在飞机子树）时显示
+		const showLiftPointProps = isLiftPoint && ! isFly && inLiftableSubtree;
 
 		isLiftableRow.setHidden( ! showMarkRow );
 		liftMassRow.setHidden( ! showProps );
-		liftGrabModeRow.setHidden( ! showProps );
-		liftCcdRadiusRow.setHidden( ! showProps );
 		liftLiftableReadmeRow.setHidden( ! showProps );
+		liftPointGrabModeRow.setHidden( ! showLiftPointProps );
+		liftPointCcdInfoRow.setHidden( ! showLiftPointProps );
+
+		if ( showLiftPointProps ) {
+			liftPointGrabMode.setValue( object.userData.liftGrabMode === 'static' ? 'static' : 'near' );
+			// CCD 代理球半径 = 挂点球世界半径（球几何半径 × 世界缩放三轴平均，与解码器换算口径一致），多球取最大。
+			// 这里只读显示“本球当前世界半径”，不提供输入框也不写回任何数据；直接调整球的大小即可。
+			let ccdInfoText = 'CCD 代理球半径直接取挂点球的大小（多个挂点球取最大值），无需手动输入；直接调整球的大小即可。';
+			const geometry = object.geometry;
+			if ( geometry && geometry.type === 'SphereGeometry' && geometry.parameters && Number.isFinite( geometry.parameters.radius ) && geometry.parameters.radius > 0 ) {
+				object.updateWorldMatrix( true, false );
+				const worldScale = new THREE.Vector3();
+				object.getWorldScale( worldScale );
+				const avgScale = ( Math.abs( worldScale.x ) + Math.abs( worldScale.y ) + Math.abs( worldScale.z ) ) / 3;
+				const radiusWorld = geometry.parameters.radius * avgScale;
+				if ( Number.isFinite( radiusWorld ) && radiusWorld > 0 ) {
+					ccdInfoText = 'CCD 代理球半径直接取挂点球的大小（本球当前世界半径 ' + radiusWorld.toFixed( 3 ) + ' m；多个挂点球时取最大值），无需手动输入；直接调整球的大小即可。';
+				}
+			}
+			liftPointCcdInfo.setTextContent( ccdInfoText );
+		}
 
 		// 可吊装子树内：强制非简单形体 / 跳过子成员 / 清除子元素物理类型 / 碰撞检测器 对吊物无效（引擎忽略），隐藏以免误配；
 		// 飞机子树（含挂点球）同样隐藏这些物理行。
@@ -1480,8 +1507,6 @@ function SidebarObject( editor ) {
 
 			isLiftableBox?.setValue( object.userData.isLiftable === true );
 			liftMass.setValue( object.userData.liftMass ?? '' );
-			liftGrabMode.setValue( object.userData.liftGrabMode === 'static' ? 'static' : 'near' );
-			liftCcdRadius.setValue( object.userData.liftCcdRadius ?? '' );
 
 		} catch ( error ) {
 

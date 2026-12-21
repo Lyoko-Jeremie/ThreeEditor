@@ -14,6 +14,9 @@ import { AddObjectCommand } from './commands/AddObjectCommand.js';
  *   从选中对象向上找到最近的 isFly / isLiftable 根，把球直接挂在根下（根为球的世界缩放父级）。
  * - 球默认世界显示半径 0.1m，用根的平均世界缩放换算为模型内的几何半径（root 放在编辑器里通常是 0.01 缩放）。
  * - 可以重复添加多个挂点球，名字自动取未占用的 lift-point-N。
+ * - 抓取模式与 CCD 代理球半径都是挂点球（isLiftPoint）自己的属性：吊物挂点球创建时默认
+ *   userData.liftGrabMode='near'（之后在“对象”页选中挂点球可改 near/static）；CCD 代理球半径
+ *   直接等于挂点球的世界半径（吊物取所有挂点球世界半径的最大值），用户无需也不能手动输入，直接缩放球即可。
  */
 export function menuAddLift( submenu, editor, strings ) {
 
@@ -88,6 +91,12 @@ export function menuAddLift( submenu, editor, strings ) {
 			isLiftPoint: true,
 			collisionType: 'None',
 		};
+		// 吊物挂点球默认带 liftGrabMode: 'near'（抓取模式属于挂点球属性）；飞机挂点球不写该字段
+		if ( root.userData?.isLiftable === true ) {
+
+			mesh.userData.liftGrabMode = 'near';
+
+		}
 
 		// 注意：必须把 root 作为 AddObjectCommand 的第三个参数传入，否则球会挂到 scene 根而不是目标根下，
 		// 导致引擎 processFly / processLiftableRoot 沿子树向下找不到挂点。

@@ -55,7 +55,9 @@ function SidebarProperties( editor ) {
 
 		} );
 
-		if ( isFly ) {
+		// 挂点球（isLiftPoint）位于无人机子树时仍允许编辑其几何/材质（半径等），不随 isFly 隐藏 tab
+		const isLiftPoint = object?.userData?.isLiftPoint === true;
+		if ( isFly && ! isLiftPoint ) {
 
 			geometryTab.setHidden( true );
 			materialTab.setHidden( true );
@@ -102,6 +104,9 @@ function SidebarProperties( editor ) {
 	editor.signals.objectSelected.add( function ( object ) {
 
 		if ( object === null ) return;
+
+		// 挂点球保持自身选中（不自动重选到飞机根），以便编辑球的半径/位置
+		if ( object?.userData?.isLiftPoint === true ) return;
 
 		let isFly = false;
 		let topFly = null;

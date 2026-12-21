@@ -16,6 +16,7 @@ import {
 } from './Menubar.Add.Model.js';
 import { menuAddSensorSimple } from './Menubar.Add.Sensor.js';
 import { menuAddFly, menuAddMap } from './Menubar.Add.Fly.js';
+import { menuAddLift } from './Menubar.Add.Lift.js';
 
 function MenubarAdd( editor ) {
 
@@ -87,6 +88,35 @@ function MenubarAdd( editor ) {
 	flyMapSubmenuTitle.add( flyMapSubmenu );
 
 	menuAddMap( flyMapSubmenu, editor, strings );
+
+	//
+
+	options.add( new UIHorizontalRule() );
+
+	// Lift (吊装)
+
+	const liftSubmenuTitle = new UIRow().setTextContent( '吊装' ).addClass( 'option' ).addClass( 'submenu-title' );
+	liftSubmenuTitle.onMouseOver( function () {
+
+		const { top, right } = liftSubmenuTitle.dom.getBoundingClientRect();
+		const { paddingTop } = getComputedStyle( this.dom );
+		liftSubmenu.setLeft( right + 'px' );
+		liftSubmenu.setTop( top - parseFloat( paddingTop ) + 'px' );
+		liftSubmenu.setStyle( 'max-height', [ `calc( 100vh - ${top}px )` ] );
+		liftSubmenu.setDisplay( 'block' );
+
+	} );
+	liftSubmenuTitle.onMouseOut( function () {
+
+		liftSubmenu.setDisplay( 'none' );
+
+	} );
+	options.add( liftSubmenuTitle );
+
+	const liftSubmenu = new UIPanel().setPosition( 'fixed' ).addClass( 'options' ).setDisplay( 'none' );
+	liftSubmenuTitle.add( liftSubmenu );
+
+	menuAddLift( liftSubmenu, editor, strings );
 
 	//
 

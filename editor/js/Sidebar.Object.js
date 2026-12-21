@@ -26,6 +26,34 @@ import { SetShadowValueCommand } from './commands/SetShadowValueCommand.js';
 
 import { SidebarObjectAnimation } from './Sidebar.Object.Animation.js';
 
+// 物理类型下拉的全部选项（普通物体）
+const COLLISION_TYPE_OPTIONS_ALL = {
+	simple_or_convexMesh: '简单形体或convex Mesh生成',
+	simple_or_concaveMesh: '简单形体或concave Mesh生成',
+	simple_or_hull: '简单形体或hull生成',
+	simple_or_HACD: '简单形体或 HACD 自动生成',
+	simple_or_VHACD: '简单形体或 V-HACD 自动生成',
+	simple_or_GImpact: '简单形体或 GImpact 生成',
+	simple_or_Simplify_convexMesh: '简易形体或 裁剪 convex Mesh',
+	simple_or_BoundingBox: '简易形体或 包围盒 生成',
+	BoundingBox: '包围盒',
+	None: '无物理碰撞',
+	inherit: '继承父元素或包围盒',
+};
+
+// 可吊装物体（isLiftable 根及其子树）允许的物理类型白名单。
+// 必须与 PhantasyEngine/src/ThreeEditor/ThreeEditorDecoder.ts 的 LiftableCollisionTypeWhitelist 保持一致：
+// simple_or_GImpact / simple_or_VHACD / simple_or_BoundingBox / BoundingBox / None。
+// 额外保留 inherit：可吊装根的 inherit/缺省在引擎里按 BoundingBox 解析，使未设置 collisionType 的对象在下拉里仍能正常显示。
+const LIFT_COLLISION_TYPE_OPTIONS = {
+	simple_or_GImpact: '简单形体或 GImpact 生成',
+	simple_or_VHACD: '简单形体或 V-HACD 自动生成',
+	simple_or_BoundingBox: '简易形体或 包围盒 生成',
+	BoundingBox: '包围盒',
+	None: '无物理碰撞',
+	inherit: '继承（可吊装根按包围盒解析）',
+};
+
 function SidebarObject( editor ) {
 
 	const strings = editor.strings;
@@ -398,19 +426,7 @@ function SidebarObject( editor ) {
 	//      simple_or_BoundingBox
 	//      BoundingBox
 	//      None                    no physics
-	const collisionType = new UISelect().setOptions( {
-		simple_or_convexMesh: '简单形体或convex Mesh生成',
-		simple_or_concaveMesh: '简单形体或concave Mesh生成',
-		simple_or_hull: '简单形体或hull生成',
-		simple_or_HACD: '简单形体或 HACD 自动生成',
-		simple_or_VHACD: '简单形体或 V-HACD 自动生成',
-		simple_or_GImpact: '简单形体或 GImpact 生成',
-		simple_or_Simplify_convexMesh: '简易形体或 裁剪 convex Mesh',
-		simple_or_BoundingBox: '简易形体或 包围盒 生成',
-		BoundingBox: '包围盒',
-		None: '无物理碰撞',
-		inherit: '继承父元素或包围盒',
-	} ).onChange( function () {
+	const collisionType = new UISelect().setOptions( COLLISION_TYPE_OPTIONS_ALL ).onChange( function () {
 
 		try {
 
@@ -441,6 +457,16 @@ function SidebarObject( editor ) {
 	collisionTypeRow.add( new UIText( /*strings.getKey( 'sidebar/geometry/tube_geometry/curvetype' )*/ '物理类型' ).setClass( 'Label' ), collisionType );
 
 	container.add( collisionTypeRow );
+
+	// 可吊装物体的物理类型白名单提示（仅 isLiftable 子树显示）
+	const liftCollisionHintPanel = new UIPanel();
+	liftCollisionHintPanel.setStyle( 'margin-bottom', [ '0.5em' ] );
+	liftCollisionHintPanel.setHidden( true );
+	liftCollisionHintPanel.add( new UIDiv().setTextContent( '【可吊装物体】物理类型仅支持：简单形体或 GImpact、简单形体或 V-HACD、包围盒、简单形体或包围盒、无物理碰撞；物理类型只按可吊装根元素设置解析，子节点的物理类型、强制非简单形体、跳过子成员、碰撞检测器设置都会被忽略（加载时告警）。' ) );
+	const liftCollisionInvalidText = new UIDiv();
+	liftCollisionInvalidText.setStyle( 'color', [ '#ff9800' ] );
+	liftCollisionHintPanel.add( liftCollisionInvalidText );
+	container.add( liftCollisionHintPanel );
 
 	// forceNotSimpleCollisionType
 
@@ -574,6 +600,107 @@ function SidebarObject( editor ) {
 
 	} );
 	container.add( cleanCollisionType );
+
+	// ==================== 吊装（可吊装物体，isLiftable） ====================
+	// 注意：isLiftable 只允许设置在“没有 isFly / isLiftPoint / isLiftable 祖先”的对象上（防止嵌套与误配）；
+	// 附属参数（liftMass / liftGrabMode / liftCcdRadius）只在选中 isLiftable 根自身时显示并生效。
+	// 这些 userData 字段的可选/默认行为与引擎侧保持一致：缺省 liftMass=1kg、liftGrabMode=near、CCD 半径=碰撞包围盒外接球。
+
+	const isLiftableRow = new UIRow();
+	const isLiftableBox = new UICheckbox().onChange( function () {
+		try {
+			const userData = JSON.parse( objectUserData.getValue() );
+			if ( isLiftableBox.getValue() ) {
+				userData.isLiftable = true;
+			} else {
+				delete userData.isLiftable;
+			}
+			if ( JSON.stringify( editor.selected.userData ) != JSON.stringify( userData ) ) {
+				editor.execute( new SetValueCommand( editor, editor.selected, 'userData', userData ) );
+				setTimeout( () => {
+					objectUserData.setValue( JSON.stringify( editor.selected.userData, undefined, 2 ) );
+				}, 10 );
+			}
+		} catch ( exception ) {
+			console.warn( exception );
+		}
+	} );
+	isLiftableRow.add( new UIText( '可吊装物体' ).setClass( 'Label' ), isLiftableBox );
+	container.add( isLiftableRow );
+
+	// 吊装数值输入（liftMass / liftCcdRadius）：空串表示删除该字段使用默认值；非数字或 <=0 的输入被忽略并恢复显示
+	function onLiftNumberChange( input, key, label ) {
+		return function () {
+			const selected = editor.selected;
+			if ( selected === null ) return;
+			const raw = String( input.getValue() ).trim();
+			if ( raw !== '' ) {
+				const num = Number( raw );
+				if ( ! Number.isFinite( num ) || num <= 0 ) {
+					console.warn( '[吊装] ' + label + ' 必须是大于 0 的有限数值，已忽略输入：' + raw );
+					input.setValue( selected.userData?.[ key ] ?? '' );
+					return;
+				}
+			}
+			try {
+				const userData = JSON.parse( objectUserData.getValue() );
+				if ( raw === '' ) {
+					delete userData[ key ];
+				} else {
+					userData[ key ] = Number( raw );
+				}
+				if ( JSON.stringify( selected.userData ) != JSON.stringify( userData ) ) {
+					editor.execute( new SetValueCommand( editor, selected, 'userData', userData ) );
+					setTimeout( () => {
+						if ( editor.selected === selected ) objectUserData.setValue( JSON.stringify( editor.selected.userData, undefined, 2 ) );
+					}, 10 );
+				}
+			} catch ( exception ) {
+				console.warn( exception );
+			}
+		};
+	}
+
+	const liftMassRow = new UIRow();
+	// 注意：先创建控件再挂 onChange，不能在 const 初始化表达式中把控件自身传给 onLiftNumberChange（会触发 TDZ ReferenceError）
+	const liftMass = new UIInput().setWidth( '150px' ).setFontSize( '12px' );
+	liftMass.onChange( onLiftNumberChange( liftMass, 'liftMass', '吊装质量（kg）' ) );
+	liftMass.dom.placeholder = '留空默认 1';
+	liftMassRow.add( new UIText( '吊装质量 (kg)' ).setClass( 'Label' ), liftMass );
+	container.add( liftMassRow );
+
+	const liftGrabModeRow = new UIRow();
+	const liftGrabMode = new UISelect().setOptions( {
+		near: '最近点（near）',
+		static: '上下极点（static）',
+	} ).onChange( function () {
+		try {
+			const userData = JSON.parse( objectUserData.getValue() );
+			userData.liftGrabMode = liftGrabMode.getValue() === 'static' ? 'static' : 'near';
+			if ( JSON.stringify( editor.selected.userData ) != JSON.stringify( userData ) ) {
+				editor.execute( new SetValueCommand( editor, editor.selected, 'userData', userData ) );
+				setTimeout( () => {
+					objectUserData.setValue( JSON.stringify( editor.selected.userData, undefined, 2 ) );
+				}, 10 );
+			}
+		} catch ( exception ) {
+			console.warn( exception );
+		}
+	} );
+	liftGrabModeRow.add( new UIText( '抓取模式' ).setClass( 'Label' ), liftGrabMode );
+	container.add( liftGrabModeRow );
+
+	const liftCcdRadiusRow = new UIRow();
+	const liftCcdRadius = new UIInput().setWidth( '150px' ).setFontSize( '12px' );
+	liftCcdRadius.onChange( onLiftNumberChange( liftCcdRadius, 'liftCcdRadius', 'CCD 代理球半径（m）' ) );
+	liftCcdRadius.dom.placeholder = '留空=包围盒外接球';
+	liftCcdRadiusRow.add( new UIText( 'CCD 代理球半径 (m)' ).setClass( 'Label' ), liftCcdRadius );
+	container.add( liftCcdRadiusRow );
+
+	const liftLiftableReadmeRow = new UIPanel();
+	liftLiftableReadmeRow.setStyle( 'margin-bottom', [ '0.5em' ] );
+	liftLiftableReadmeRow.add( new UIDiv().setTextContent( '可吊装物体：首次抓取前冻结，首次抓取成功后转为动态刚体。抓取模式 near=两球球心连线在球面上的最近点，static=物体上下极点；吊装质量留空默认 1kg；CCD 代理球半径留空时按碰撞包围盒外接球自动计算。挂点球用“添加 → 吊装 → 添加挂载点球”创建（isLiftPoint + SphereGeometry），挂点球只作为挂点，不参与碰撞形状。' ) );
+	container.add( liftLiftableReadmeRow );
 
 	editor.signals.objectSelected.add( function ( object ) {
 
@@ -1136,6 +1263,83 @@ function SidebarObject( editor ) {
 
 	} );
 
+	function updateLiftCollisionTypeUI( object ) {
+		// 飞机子树（isFly）由既有逻辑隐藏物理类型行，不做吊装限制
+		let isFly = object?.userData?.isFly === true;
+		let hasLiftableAncestor = false;
+		if ( typeof object?.traverseAncestors === 'function' ) {
+			object.traverseAncestors( function ( a ) {
+				if ( a?.userData?.isFly === true ) isFly = true;
+				if ( a?.userData?.isLiftable === true ) hasLiftableAncestor = true;
+			} );
+		}
+		const isLiftableSubtree = object?.userData?.isLiftable === true || hasLiftableAncestor;
+
+		const raw = object?.userData?.collisionType;
+		const existingKey = ( raw === undefined || raw === null || raw === '' ) ? 'inherit' : String( raw );
+		const isLegacyValue = raw !== undefined && raw !== null && raw !== '' && ! Object.prototype.hasOwnProperty.call( LIFT_COLLISION_TYPE_OPTIONS, existingKey );
+
+		if ( isLiftableSubtree && ! isFly ) {
+			const options = Object.assign( {}, LIFT_COLLISION_TYPE_OPTIONS );
+			if ( isLegacyValue ) {
+				// 保留旧值并显式提示：不强制改数据，但告知运行时会告警并回退
+				options[ existingKey ] = '⚠ ' + existingKey + '（不在白名单，运行时回退为 BoundingBox）';
+				liftCollisionInvalidText.setTextContent( '当前物理类型“' + existingKey + '”不在白名单内：加载时会告警并回退为 BoundingBox（若是子节点，以根元素的物理类型为准）。' );
+			} else {
+				liftCollisionInvalidText.setTextContent( '' );
+			}
+			collisionType.setOptions( options );
+			liftCollisionHintPanel.setHidden( false );
+		} else {
+			collisionType.setOptions( COLLISION_TYPE_OPTIONS_ALL );
+			liftCollisionHintPanel.setHidden( true );
+		}
+	}
+
+	function updateLiftVisibility( object ) {
+		if ( object === null || object === undefined ) return;
+
+		let isFly = object.userData?.isFly === true;
+		let hasLiftableAncestor = false;
+		if ( typeof object.traverseAncestors === 'function' ) {
+			object.traverseAncestors( function ( a ) {
+				if ( a?.userData?.isFly === true ) isFly = true;
+				if ( a?.userData?.isLiftable === true ) hasLiftableAncestor = true;
+			} );
+		}
+		const isLiftPoint = object.userData?.isLiftPoint === true;
+		const isLiftableSelf = object.userData?.isLiftable === true;
+		const inLiftableSubtree = isLiftableSelf || hasLiftableAncestor;
+
+		// 仅普通对象可勾选“可吊装物体”：已有 isFly / isLiftPoint / isLiftable 祖先的对象隐藏勾选框，防止误建嵌套/挂点球误标
+		const showMarkRow = ! isFly && ! isLiftPoint && ! hasLiftableAncestor;
+		const showProps = ! isFly && isLiftableSelf;
+
+		isLiftableRow.setHidden( ! showMarkRow );
+		liftMassRow.setHidden( ! showProps );
+		liftGrabModeRow.setHidden( ! showProps );
+		liftCcdRadiusRow.setHidden( ! showProps );
+		liftLiftableReadmeRow.setHidden( ! showProps );
+
+		// 可吊装子树内：强制非简单形体 / 跳过子成员 / 清除子元素物理类型 / 碰撞检测器 对吊物无效（引擎忽略），隐藏以免误配；
+		// 飞机子树（含挂点球）同样隐藏这些物理行。
+		// 离开时恢复（isFly 与灯光对象的显隐由既有 objectSelected 监听负责，这里不覆盖）。
+		const hideIgnored = isFly || inLiftableSubtree;
+		forceNotSimpleCollisionTypeBoxRow.setHidden( hideIgnored );
+		skipChildrenRow.setHidden( hideIgnored );
+		cleanCollisionType.setHidden( hideIgnored );
+		isSensorBoxRow.setHidden( hideIgnored );
+		isSensorBoxReadmeRow.setHidden( hideIgnored );
+
+		if ( ! hideIgnored && ! object.isLight ) {
+			forceNotSimpleCollisionTypeBoxRow.setHidden( false );
+			skipChildrenRow.setHidden( false );
+			cleanCollisionType.setHidden( false );
+			isSensorBoxRow.setHidden( false );
+			isSensorBoxReadmeRow.setHidden( false );
+		}
+	}
+
 	function updateUI( object ) {
 
 		objectType.setValue( object.type );
@@ -1264,6 +1468,8 @@ function SidebarObject( editor ) {
 		objectFrustumCulled.setValue( object.frustumCulled );
 		objectRenderOrder.setValue( object.renderOrder );
 
+		updateLiftCollisionTypeUI( object );
+
 		try {
 
 			objectUserData.setValue( JSON.stringify( object.userData, null, '  ' ) );
@@ -1271,6 +1477,11 @@ function SidebarObject( editor ) {
 			isSensorBox?.setValue( !! object.userData.isSensorBox );
 
 			flyPort.setValue( object.userData.flyPort ?? '' );
+
+			isLiftableBox?.setValue( object.userData.isLiftable === true );
+			liftMass.setValue( object.userData.liftMass ?? '' );
+			liftGrabMode.setValue( object.userData.liftGrabMode === 'static' ? 'static' : 'near' );
+			liftCcdRadius.setValue( object.userData.liftCcdRadius ?? '' );
 
 		} catch ( error ) {
 
@@ -1282,6 +1493,7 @@ function SidebarObject( editor ) {
 		objectUserData.setBackgroundColor( '' );
 
 		updateTransformRows( object );
+		updateLiftVisibility( object );
 
 	}
 

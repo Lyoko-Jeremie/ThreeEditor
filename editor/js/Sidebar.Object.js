@@ -604,7 +604,7 @@ function SidebarObject( editor ) {
 	// ==================== 吊装（可吊装物体，isLiftable） ====================
 	// 注意：isLiftable 只允许设置在“没有 isFly / isLiftPoint / isLiftable 祖先”的对象上（防止嵌套与误配）；
 	// 根上只保留“可吊装物体”（isLiftable）与“吊装质量”（liftMass，缺省 1kg）。
-	// 抓取模式与 CCD 代理球半径不是根属性，而是挂点球（isLiftPoint）自己的属性（见下方挂点球属性区块）。
+	// 抓取模式是挂点（isLiftPoint）自己的属性（见下方挂点属性区块）；CCD 代理球半径由吊物碰撞形状 AABB 外接球决定，与挂点无关。
 
 	const isLiftableRow = new UIRow();
 	const isLiftableBox = new UICheckbox().onChange( function () {
@@ -670,10 +670,10 @@ function SidebarObject( editor ) {
 	container.add( liftMassRow );
 
 	// ==================== 挂点球属性（isLiftPoint） ====================
-	// 抓取模式与 CCD 代理球半径都是挂点球自己的属性（只对吊物挂点球生效，飞机挂点球隐藏）：
-	// - 抓取模式：near/static，写挂点球 userData.liftGrabMode，缺省 near；
-	// - CCD 代理球半径：不由用户手动输入，直接等于挂点球的大小（世界半径，吊物取所有挂点球的最大值），
-	//   这里只读显示本球当前世界半径，并提示直接调整球的大小即可。
+	// 抓取模式属于挂点（只对吊物挂点生效，飞机挂点隐藏）：
+	// - 球挂点（SphereGeometry）：可选 near/static，写挂点 userData.liftGrabMode，缺省 near；
+	// - 球面圆锥挂点（SphericalConeGeometry）：自动使用 sphericalCone 模式，半径/半角在“几何”面板编辑，不显示抓取模式下拉框；
+	// - CCD 代理球半径由吊物碰撞形状 AABB 外接球决定，与挂点无关（这里只读提示，不提供输入框）。
 	const liftPointGrabModeRow = new UIRow();
 	const liftPointGrabMode = new UISelect().setOptions( {
 		near: '最近点（near）',
@@ -699,13 +699,13 @@ function SidebarObject( editor ) {
 
 	const liftPointCcdInfoRow = new UIPanel();
 	liftPointCcdInfoRow.setStyle( 'margin-bottom', [ '0.5em' ] );
-	const liftPointCcdInfo = new UIDiv().setTextContent( 'CCD 代理球半径直接取挂点球的大小（多个挂点球取最大值），无需手动输入；直接调整球的大小即可。' );
+	const liftPointCcdInfo = new UIDiv().setTextContent( 'CCD 代理球半径由吊物碰撞形状 AABB 外接球决定，与挂点无关。' );
 	liftPointCcdInfoRow.add( liftPointCcdInfo );
 	container.add( liftPointCcdInfoRow );
 
 	const liftLiftableReadmeRow = new UIPanel();
 	liftLiftableReadmeRow.setStyle( 'margin-bottom', [ '0.5em' ] );
-	liftLiftableReadmeRow.add( new UIDiv().setTextContent( '可吊装物体：首次抓取前冻结，首次抓取成功后转为动态刚体。抓取模式 near=两球球心连线在球面上的最近点，static=物体上下极点；吊装质量留空默认 1kg。抓取模式与 CCD 代理球半径都是挂点球（isLiftPoint）自己的属性：选中吊物挂点球可设置抓取模式；CCD 代理球半径直接等于挂点球的大小（世界半径，多个挂点球取最大值），无需手动输入，直接调整球的大小即可。挂点球用“添加 → 吊装 → 添加挂载点球”创建（isLiftPoint + SphereGeometry），挂点球只作为挂点，不参与碰撞形状。' ) );
+	liftLiftableReadmeRow.add( new UIDiv().setTextContent( '可吊装物体：首次抓取前冻结，首次抓取成功后转为动态刚体；吊装质量留空默认 1kg。挂点（isLiftPoint）是抽象定义，不参与吊物物理碰撞。挂点类型：①球（SphereGeometry）——“添加 → 吊装 → 添加挂载点球”创建，吊物挂点球可在选中后选择抓取模式 near（重叠/相切按球心连线最近点挂接）/static（上下极点）；②球面圆锥（SphericalConeGeometry）——“添加 → 吊装 → 添加球面圆锥挂点”创建，自动使用 sphericalCone 模式：在“几何”面板设置半径 R 与半角（最大 180°，退化为整球表示无限位），在场景里移动/旋转对象设置球心位置与圆锥轴。CCD 代理球半径由吊物碰撞形状 AABB 外接球决定，与挂点大小无关。' ) );
 	container.add( liftLiftableReadmeRow );
 
 	editor.signals.objectSelected.add( function ( object ) {
@@ -729,7 +729,9 @@ function SidebarObject( editor ) {
 
 		} );
 
-		if ( ! isFly ) {
+		// 挂点球（isLiftPoint）不随无人机 isFly 隐藏通用属性行，允许编辑其全部通用参数
+		const isLiftPoint = object?.userData?.isLiftPoint === true;
+		if ( ! isFly || isLiftPoint ) {
 
 			collisionTypeRow.setHidden( false );
 			collisionTypeReadmeRow.setHidden( false );
@@ -833,7 +835,9 @@ function SidebarObject( editor ) {
 
 		} );
 
-		if ( ! isFly ) {
+		// 挂点球（isLiftPoint）不随无人机 isFly 隐藏通用属性行；无人机专属的“无人机端口”行仍只给无人机显示
+		const isLiftPoint = object?.userData?.isLiftPoint === true;
+		if ( ! isFly || isLiftPoint ) {
 
 			isSensorBoxRow.setHidden( false );
 			isSensorBoxReadmeRow.setHidden( false );
@@ -1143,7 +1147,32 @@ function SidebarObject( editor ) {
 
 			try {
 
-				const userData = JSON.parse( objectUserData.getValue() );
+				let userData = JSON.parse( objectUserData.getValue() );
+
+				// 挂点球：isLiftPoint 与 collisionType 是引擎识别挂点球的身份字段，只读保护。
+				// 任何通过 UserData 文本框进行的删改都在保存时校验并强制恢复，避免破坏挂点球的引擎语义。
+				if ( object.userData?.isLiftPoint === true ) {
+
+					if ( userData === null || typeof userData !== 'object' || Array.isArray( userData ) ) {
+
+						console.warn( '[挂点球] userData 必须是 JSON 对象，已忽略这次修改。' );
+						objectUserData.setValue( JSON.stringify( object.userData ) );
+						return;
+
+					}
+
+					const protectedUserData = Object.assign( {}, userData, { isLiftPoint: true, collisionType: 'None' } );
+					if ( protectedUserData.isLiftPoint !== userData.isLiftPoint || protectedUserData.collisionType !== userData.collisionType ) {
+
+						console.warn( '[挂点球] userData 的 isLiftPoint 必须为 true、collisionType 必须为 None，已自动恢复受保护字段。' );
+						objectUserData.setValue( JSON.stringify( protectedUserData ) );
+
+					}
+
+					userData = protectedUserData;
+
+				}
+
 				if ( JSON.stringify( object.userData ) != JSON.stringify( userData ) ) {
 
 					editor.execute( new SetValueCommand( editor, object, 'userData', userData ) );
@@ -1320,38 +1349,32 @@ function SidebarObject( editor ) {
 		// 仅普通对象可勾选“可吊装物体”：已有 isFly / isLiftPoint / isLiftable 祖先的对象隐藏勾选框，防止误建嵌套/挂点球误标
 		const showMarkRow = ! isFly && ! isLiftPoint && ! hasLiftableAncestor;
 		const showProps = ! isFly && isLiftableSelf;
-		// 挂点球属性（抓取模式 / 只读 CCD 半径说明）只在选中吊物子树的挂点球（isLiftPoint，且不在飞机子树）时显示
+		// 挂点属性（抓取模式 / 只读说明）只在选中吊物子树的挂点（isLiftPoint，且不在飞机子树）时显示
 		const showLiftPointProps = isLiftPoint && ! isFly && inLiftableSubtree;
+		const isSphericalConePoint = object.geometry?.type === 'SphericalConeGeometry';
 
 		isLiftableRow.setHidden( ! showMarkRow );
 		liftMassRow.setHidden( ! showProps );
 		liftLiftableReadmeRow.setHidden( ! showProps );
-		liftPointGrabModeRow.setHidden( ! showLiftPointProps );
+		// 球面圆锥挂点自动使用 sphericalCone 模式，不显示 near/static 下拉框；球挂点显示
+		liftPointGrabModeRow.setHidden( ! showLiftPointProps || isSphericalConePoint );
 		liftPointCcdInfoRow.setHidden( ! showLiftPointProps );
 
 		if ( showLiftPointProps ) {
 			liftPointGrabMode.setValue( object.userData.liftGrabMode === 'static' ? 'static' : 'near' );
-			// CCD 代理球半径 = 挂点球世界半径（球几何半径 × 世界缩放三轴平均，与解码器换算口径一致），多球取最大。
-			// 这里只读显示“本球当前世界半径”，不提供输入框也不写回任何数据；直接调整球的大小即可。
-			let ccdInfoText = 'CCD 代理球半径直接取挂点球的大小（多个挂点球取最大值），无需手动输入；直接调整球的大小即可。';
-			const geometry = object.geometry;
-			if ( geometry && geometry.type === 'SphereGeometry' && geometry.parameters && Number.isFinite( geometry.parameters.radius ) && geometry.parameters.radius > 0 ) {
-				object.updateWorldMatrix( true, false );
-				const worldScale = new THREE.Vector3();
-				object.getWorldScale( worldScale );
-				const avgScale = ( Math.abs( worldScale.x ) + Math.abs( worldScale.y ) + Math.abs( worldScale.z ) ) / 3;
-				const radiusWorld = geometry.parameters.radius * avgScale;
-				if ( Number.isFinite( radiusWorld ) && radiusWorld > 0 ) {
-					ccdInfoText = 'CCD 代理球半径直接取挂点球的大小（本球当前世界半径 ' + radiusWorld.toFixed( 3 ) + ' m；多个挂点球时取最大值），无需手动输入；直接调整球的大小即可。';
-				}
-			}
+			// 只读说明：CCD 半径由吊物碰撞形状 AABB 外接球决定，与挂点大小无关；不提供输入框也不写回任何数据。
+			let ccdInfoText = isSphericalConePoint
+				? '球面圆锥挂点自动使用 sphericalCone 模式（半径 R 与半角在“几何”面板编辑；半角最大 180°，退化为整球表示无限位；局部 +Y 为圆锥轴）。CCD 代理球半径由吊物碰撞形状 AABB 外接球决定，与挂点无关。'
+				: 'CCD 代理球半径由吊物碰撞形状 AABB 外接球决定，与挂点无关。';
 			liftPointCcdInfo.setTextContent( ccdInfoText );
 		}
 
 		// 可吊装子树内：强制非简单形体 / 跳过子成员 / 清除子元素物理类型 / 碰撞检测器 对吊物无效（引擎忽略），隐藏以免误配；
 		// 飞机子树（含挂点球）同样隐藏这些物理行。
+		// 例外：飞机挂点球（isFly 子树内且 isLiftPoint）属于可编辑的通用对象，不隐藏这些物理行；
+		// 吊物挂点球仍受 inLiftableSubtree 约束、保持原有隐藏行为（不动吊物挂点球）。
 		// 离开时恢复（isFly 与灯光对象的显隐由既有 objectSelected 监听负责，这里不覆盖）。
-		const hideIgnored = isFly || inLiftableSubtree;
+		const hideIgnored = ( isFly && ! isLiftPoint ) || inLiftableSubtree;
 		forceNotSimpleCollisionTypeBoxRow.setHidden( hideIgnored );
 		skipChildrenRow.setHidden( hideIgnored );
 		cleanCollisionType.setHidden( hideIgnored );

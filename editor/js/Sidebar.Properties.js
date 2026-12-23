@@ -101,7 +101,19 @@ function SidebarProperties( editor ) {
 
 	}
 
+	// 待执行的“子部件自动回选无人机根”定时器；选择变化或选中挂点球时必须取消，避免旧定时器抢回选中
+	let pendingFlyReselectTimer = null;
+
 	editor.signals.objectSelected.add( function ( object ) {
+
+		// 先取消上一个待执行的自动回选：例如先点无人机子部件（已调度 100ms 后回选无人机根）、随后点挂点球时，
+		// 挂点球应保持自身选中，旧的回选定时器不能把选中从挂点球改回无人机根。
+		if ( pendingFlyReselectTimer !== null ) {
+
+			clearTimeout( pendingFlyReselectTimer );
+			pendingFlyReselectTimer = null;
+
+		}
 
 		if ( object === null ) return;
 
@@ -132,9 +144,12 @@ function SidebarProperties( editor ) {
 		if ( isFly ) {
 
 			// select the top fly
-			setTimeout( ()=>{
+			pendingFlyReselectTimer = setTimeout( () => {
 
-				editor.select( topFly );
+				pendingFlyReselectTimer = null;
+
+				// 到点时用户可能已改选其它对象（例如挂点球），只对仍被选中的原对象执行自动回选
+				if ( editor.selected === object ) editor.select( topFly );
 
 			}, 100 );
 

@@ -23,8 +23,11 @@ import { SetRotationCommand } from './commands/SetRotationCommand.js';
 import { SetScaleCommand } from './commands/SetScaleCommand.js';
 import { SetColorCommand } from './commands/SetColorCommand.js';
 import { SetShadowValueCommand } from './commands/SetShadowValueCommand.js';
+import { AddObjectCommand } from './commands/AddObjectCommand.js';
+import { RemoveObjectCommand } from './commands/RemoveObjectCommand.js';
 
 import { SidebarObjectAnimation } from './Sidebar.Object.Animation.js';
+import { SOFT_ROPE_DEFAULTS, SOFT_ROPE_BOUNDS, SOFT_ROPE_PRESETS, projectPathToFixedLength } from './SoftRopePathUtils.js';
 
 // 物理类型下拉的全部选项（普通物体）
 const COLLISION_TYPE_OPTIONS_ALL = {
@@ -708,6 +711,555 @@ function SidebarObject( editor ) {
 	liftLiftableReadmeRow.add( new UIDiv().setTextContent( '可吊装物体：首次抓取前冻结，首次抓取成功后转为动态刚体；吊装质量留空默认 1kg。挂点（isLiftPoint）是抽象定义，不参与吊物物理碰撞。挂点类型：①球（SphereGeometry）——“添加 → 吊装 → 添加挂载点球”创建，吊物挂点球可在选中后选择抓取模式 near（重叠/相切按球心连线最近点挂接）/static（上下极点）；②球面圆锥（SphericalConeGeometry）——“添加 → 吊装 → 添加球面圆锥挂点”创建，自动使用 sphericalCone 模式：在“几何”面板设置半径 R 与半角（最大 180°，退化为整球表示无限位），在场景里移动/旋转对象设置球心位置与圆锥轴。CCD 代理球半径由吊物碰撞形状 AABB 外接球决定，与挂点大小无关。' ) );
 	container.add( liftLiftableReadmeRow );
 
+	// ==================== 软绳辅助：userData 写回与路径收集 ====================
+	function writeRopeUserData( target, mutate ) {
+
+		try {
+
+			const userData = JSON.parse( JSON.stringify( target.userData ?? {} ) );
+			mutate( userData );
+			editor.execute( new SetValueCommand( editor, target, 'userData', userData ) );
+			setTimeout( () => {
+
+				if ( editor.selected === target ) objectUserData.setValue( JSON.stringify( target.userData, undefined, 2 ) );
+
+			}, 10 );
+
+		} catch ( exception ) {
+
+			console.warn( exception );
+
+		}
+
+	}
+
+	// 球面圆锥挂点三开关：硬限位 / 软摆动阻尼 / 软归中（缺省 true，写显式 true/false）
+	function makeLiftConeFlagRow( label, key ) {
+
+		const row = new UIRow();
+		const box = new UICheckbox().onChange( function () {
+
+			const selected = editor.selected;
+			if ( selected === null || selected === undefined || selected.userData?.isLiftPoint !== true ) return;
+			const value = box.getValue() === true;
+			writeRopeUserData( selected, ( userData ) => {
+
+				userData[ key ] = value;
+
+			} );
+
+		} );
+		row.add( new UIText( label ).setClass( 'Label' ), box );
+		container.add( row );
+		return { row, box };
+
+	}
+
+	const liftConeHardLimitRow = makeLiftConeFlagRow( '圆锥硬限位', 'liftConeHardLimitEnabled' );
+	const liftConeSwingDampingRow = makeLiftConeFlagRow( '圆锥软摆动阻尼', 'liftConeSwingDampingEnabled' );
+	const liftConeSwingCenteringRow = makeLiftConeFlagRow( '圆锥软归中', 'liftConeSwingCenteringEnabled' );
+
+	// 预挂选择（仅飞机挂点 / 软绳底部挂点显示）：写入挂点 userData.preAttachPayloadId = 目标根 uuid
+	const liftPointPreAttachRow = new UIRow();
+	const liftPointPreAttach = new UISelect().setOptions( { '': '（不预挂）' } ).onChange( function () {
+
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined || selected.userData?.isLiftPoint !== true ) return;
+		const value = liftPointPreAttach.getValue();
+		writeRopeUserData( selected, ( userData ) => {
+
+			if ( value === '' ) delete userData.preAttachPayloadId;
+			else userData.preAttachPayloadId = value;
+
+		} );
+
+	} );
+	liftPointPreAttachRow.add( new UIText( '预挂载物体' ).setClass( 'Label' ), liftPointPreAttach );
+	container.add( liftPointPreAttachRow );
+
+	const liftPointPreAttachReadmeRow = new UIPanel();
+	liftPointPreAttachReadmeRow.setStyle( 'margin-bottom', [ '0.5em' ] );
+	liftPointPreAttachReadmeRow.add( new UIDiv().setTextContent( '预挂载：地图加载完成时自动建立挂接（飞机挂点可预挂可吊装物体或软绳，软绳底部挂点只能预挂可吊装物体）；在编辑器中只保存目标根 uuid，不会立即创建物理约束。' ) );
+	container.add( liftPointPreAttachReadmeRow );
+
+	// ==================== 软绳（isSoftRope 根）参数面板 ====================
+	const softRopeRootRows = [];
+	const softRopeNumberInputs = {};
+	const softRopeCheckboxes = {};
+
+	function addSoftRopeRootRow( row ) {
+
+		softRopeRootRows.push( row );
+		container.add( row );
+		return row;
+
+	}
+
+	const softRopeReadmeRow = new UIPanel();
+	softRopeReadmeRow.setStyle( 'margin-bottom', [ '0.5em' ] );
+	softRopeReadmeRow.add( new UIDiv().setTextContent( '软绳（Bullet SoftBody）：两端各有一个动态刚体端点（ropeEnd=top/bottom，各含占位碰撞体与唯一一个 isLiftPoint 挂点），默认不可拉伸、无弹力绳；编辑器中固定绳长，拖拽中间控制点会自动重投影并保持总长。绳子与端点只与地面/障碍碰撞（不触发 sensor），下方仍挂接的吊物保持原有物理与 sensor 行为。' ) );
+	addSoftRopeRootRow( softRopeReadmeRow );
+
+	const softRopePresetRow = new UIRow();
+	const softRopePreset = new UISelect().setOptions( {
+		'default': '默认',
+		'soft': '柔软',
+		'stiff': '较硬',
+		'custom': '自定义',
+	} ).onChange( function () {
+
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined || selected.userData?.isSoftRope !== true ) return;
+		const name = softRopePreset.getValue();
+		if ( name === 'custom' ) return;
+		const preset = SOFT_ROPE_PRESETS[ name ];
+		if ( preset === undefined ) return;
+		writeRopeUserData( selected, ( userData ) => {
+
+			Object.assign( userData, preset.values );
+			userData.ropePreset = name;
+
+		} );
+		updateUI( selected );
+
+	} );
+	softRopePresetRow.add( new UIText( '参数预设' ).setClass( 'Label' ), softRopePreset );
+	addSoftRopeRootRow( softRopePresetRow );
+
+	function makeSoftRopeNumberRow( label, key ) {
+
+		const bounds = SOFT_ROPE_BOUNDS[ key ] ?? { min: - Infinity, max: Infinity };
+		const row = new UIRow();
+		const input = new UIInput().setWidth( '150px' ).setFontSize( '12px' );
+		input.onChange( function () {
+
+			const selected = editor.selected;
+			if ( selected === null || selected === undefined || selected.userData?.isSoftRope !== true ) return;
+			const raw = String( input.getValue() ).trim();
+			let num = Number( raw );
+			if ( raw === '' || ! Number.isFinite( num ) || num < bounds.min || num > bounds.max ) {
+
+				console.warn( '[软绳] ' + label + ' 输入非法（范围 ' + bounds.min + ' ~ ' + bounds.max + '），已恢复：' + raw );
+				input.setValue( selected.userData?.[ key ] ?? SOFT_ROPE_DEFAULTS[ key ] ?? '' );
+				return;
+
+			}
+			if ( bounds.integer === true ) num = Math.round( num );
+
+			if ( key === 'ropeLengthM' ) {
+
+				const parts = collectSoftRopeParts( selected );
+				if ( parts !== null ) {
+
+					const points = getSoftRopePathPoints( selected, parts );
+					const chord = points[ 0 ].distanceTo( points[ points.length - 1 ] );
+					if ( num < chord - 1e-6 ) {
+
+						console.warn( '[软绳] 绳长不能小于两端弦长 ' + chord.toFixed( 3 ) );
+						input.setValue( selected.userData?.ropeLengthM ?? '' );
+						return;
+
+					}
+
+				}
+
+			}
+
+			writeRopeUserData( selected, ( userData ) => {
+
+				userData[ key ] = num;
+				if ( key !== 'ropeLengthM' && key !== 'ropeSegments' ) userData.ropePreset = 'custom';
+
+			} );
+			if ( key === 'ropeLengthM' ) enforceSoftRopePath( selected, num );
+
+		} );
+		row.add( new UIText( label ).setClass( 'Label' ), input );
+		softRopeNumberInputs[ key ] = input;
+		addSoftRopeRootRow( row );
+		return row;
+
+	}
+
+	function makeSoftRopeCheckboxRow( label, key ) {
+
+		const row = new UIRow();
+		const box = new UICheckbox().onChange( function () {
+
+			const selected = editor.selected;
+			if ( selected === null || selected === undefined || selected.userData?.isSoftRope !== true ) return;
+			const value = box.getValue() === true;
+			writeRopeUserData( selected, ( userData ) => {
+
+				userData[ key ] = value;
+				userData.ropePreset = 'custom';
+
+			} );
+
+		} );
+		row.add( new UIText( label ).setClass( 'Label' ), box );
+		softRopeCheckboxes[ key ] = box;
+		addSoftRopeRootRow( row );
+		return row;
+
+	}
+
+	makeSoftRopeNumberRow( '绳段数（真实连杆数）', 'ropeSegments' );
+	makeSoftRopeNumberRow( '绳长 (m)', 'ropeLengthM' );
+	makeSoftRopeNumberRow( '绳质量 (kg)', 'ropeMassKg' );
+	makeSoftRopeNumberRow( '绳半径 (m)', 'ropeRadiusM' );
+	makeSoftRopeNumberRow( '阻尼 (kDP)', 'ropeDamping' );
+	makeSoftRopeNumberRow( '摩擦 (kDF)', 'ropeFriction' );
+	makeSoftRopeNumberRow( '空气阻力 (kDG)', 'ropeDrag' );
+	makeSoftRopeNumberRow( '锚点影响', 'anchorInfluence' );
+	makeSoftRopeNumberRow( '锚点硬度 (kAHR)', 'anchorHardness' );
+	makeSoftRopeNumberRow( '接触硬度 (kCHR)', 'contactHardness' );
+	makeSoftRopeNumberRow( '动接触硬度 (kKHR)', 'kineticContactHardness' );
+	makeSoftRopeNumberRow( '位置迭代', 'ropeIterationsP' );
+	makeSoftRopeNumberRow( '速度迭代', 'ropeIterationsV' );
+	makeSoftRopeNumberRow( '漂移迭代', 'ropeIterationsD' );
+	makeSoftRopeCheckboxRow( '启用弯曲约束', 'bendingEnabled' );
+	makeSoftRopeNumberRow( '弯曲距离', 'bendingDistance' );
+	makeSoftRopeNumberRow( '弯曲刚度', 'bendingStiffness' );
+
+	const softRopeSolverModeRow = new UIRow();
+	const softRopeSolverMode = new UISelect().setOptions( {
+		auto: '自动',
+		off: '关闭',
+		manual: '手动',
+	} ).onChange( function () {
+
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined || selected.userData?.isSoftRope !== true ) return;
+		const value = softRopeSolverMode.getValue();
+		writeRopeUserData( selected, ( userData ) => {
+
+			userData.solverMassScaleMode = [ 'auto', 'off', 'manual' ].includes( value ) ? value : 'auto';
+			userData.ropePreset = 'custom';
+
+		} );
+
+	} );
+	softRopeSolverModeRow.add( new UIText( '求解质量缩放' ).setClass( 'Label' ), softRopeSolverMode );
+	addSoftRopeRootRow( softRopeSolverModeRow );
+	makeSoftRopeNumberRow( '求解质量比例', 'solverMassRatio' );
+	makeSoftRopeCheckboxRow( '启用弹性（可拉伸）', 'ropeStretchEnabled' );
+	makeSoftRopeNumberRow( '弹性刚度 (kLST)', 'ropeElasticStiffness' );
+	makeSoftRopeNumberRow( '拉伸上限倍率', 'ropeStretchLimit' );
+	makeSoftRopeNumberRow( '弹性阻尼', 'ropeElasticDamping' );
+
+	// 软绳控制点增删（固定长度由 enforceSoftRopePath 重投影保证）
+	const softRopeAddPointRow = new UIRow();
+	const softRopeAddPointButton = new UIButton( '添加控制点' ).setMarginLeft( '7px' ).onClick( function () {
+
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined || selected.userData?.isSoftRope !== true ) return;
+		const parts = collectSoftRopeParts( selected );
+		if ( parts === null ) return;
+		const points = getSoftRopePathPoints( selected, parts );
+		let bestSeg = - 1;
+		let bestLen = - 1;
+		for ( let i = 0; i + 1 < points.length; i ++ ) {
+
+			const len = points[ i ].distanceTo( points[ i + 1 ] );
+			if ( len > bestLen ) { bestLen = len; bestSeg = i; }
+
+		}
+		if ( bestSeg < 0 || bestLen <= 1e-9 ) return;
+		const mid = points[ bestSeg ].clone().add( points[ bestSeg + 1 ] ).multiplyScalar( 0.5 );
+		let newIndex = bestSeg;
+		const cmds = [];
+		const existingControls = parts.controls.slice();
+		for ( const control of existingControls ) {
+
+			const idx = Number( control.userData?.ropeControlIndex ) || 0;
+			if ( idx >= newIndex ) {
+
+				const userData = JSON.parse( JSON.stringify( control.userData ) );
+				userData.ropeControlIndex = idx + 1;
+				cmds.push( new SetValueCommand( editor, control, 'userData', userData ) );
+
+			}
+
+		}
+		const ctrl = new THREE.Mesh( new THREE.SphereGeometry( 0.06, 10, 8 ), new THREE.MeshBasicMaterial( { color: 0xffd54f, wireframe: true } ) );
+		ctrl.name = 'soft-rope-control-' + Date.now();
+		ctrl.position.copy( mid );
+		ctrl.userData = { isSoftRopeControlPoint: true, ropeControlIndex: newIndex };
+		cmds.push( new AddObjectCommand( editor, ctrl, selected ) );
+		editor.execute( new MultiCmdsCommand( editor, cmds ) );
+		enforceSoftRopePath( selected, selected.userData?.ropeLengthM ?? 4 );
+		updateUI( selected );
+
+	} );
+	softRopeAddPointRow.add( new UIText( '控制点' ).setClass( 'Label' ), softRopeAddPointButton );
+	addSoftRopeRootRow( softRopeAddPointRow );
+
+	const softRopeRemovePointRow = new UIRow();
+	const softRopeRemovePointButton = new UIButton( '移除末控制点' ).setMarginLeft( '7px' ).onClick( function () {
+
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined || selected.userData?.isSoftRope !== true ) return;
+		const parts = collectSoftRopeParts( selected );
+		if ( parts === null ) return;
+		if ( parts.controls.length <= 1 ) {
+
+			window.alertDialog( '至少保留一个控制点以维持固定绳长的弯曲形状。' );
+			return;
+
+		}
+		editor.execute( new RemoveObjectCommand( editor, parts.controls[ parts.controls.length - 1 ] ) );
+		enforceSoftRopePath( selected, selected.userData?.ropeLengthM ?? 4 );
+		updateUI( selected );
+
+	} );
+	softRopeRemovePointRow.add( new UIText( '删除控制点' ).setClass( 'Label' ), softRopeRemovePointButton );
+	addSoftRopeRootRow( softRopeRemovePointRow );
+
+	// 软绳端点质量（选中 rope-top / rope-bottom 或其子对象时显示）
+	const softRopeEndpointMassRow = new UIRow();
+	const softRopeEndpointMassLabel = new UIText( '端点质量 (kg)' ).setClass( 'Label' );
+	const softRopeEndpointMassInput = new UIInput().setWidth( '150px' ).setFontSize( '12px' );
+	softRopeEndpointMassInput.onChange( function () {
+
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined ) return;
+		const endpoint = findSoftRopeEndpointOf( selected );
+		if ( endpoint === null ) return;
+		const raw = String( softRopeEndpointMassInput.getValue() ).trim();
+		const num = Number( raw );
+		if ( raw === '' || ! Number.isFinite( num ) || num < 0.01 || num > 1000 ) {
+
+			console.warn( '[软绳] 端点质量必须在 0.01 ~ 1000 kg 之间，已恢复：' + raw );
+			softRopeEndpointMassInput.setValue( endpoint.userData?.endpointMassKg ?? '' );
+			return;
+
+		}
+		writeRopeUserData( endpoint, ( userData ) => {
+
+			userData.endpointMassKg = num;
+
+		} );
+
+	} );
+	softRopeEndpointMassRow.add( softRopeEndpointMassLabel, softRopeEndpointMassInput );
+	container.add( softRopeEndpointMassRow );
+
+	// ==================== 软绳固定长度路径辅助函数 ====================
+	function collectSoftRopeParts( root ) {
+
+		if ( ! root || root.userData?.isSoftRope !== true ) return null;
+		const top = root.children.find( ( child ) => child.userData?.ropeEnd === 'top' );
+		const bottom = root.children.find( ( child ) => child.userData?.ropeEnd === 'bottom' );
+		if ( top === undefined || bottom === undefined ) return null;
+		const controls = root.children.filter( ( child ) => child.userData?.isSoftRopeControlPoint === true ).slice().sort( ( a, b ) => ( Number( a.userData?.ropeControlIndex ) || 0 ) - ( Number( b.userData?.ropeControlIndex ) || 0 ) );
+		const preview = root.children.find( ( child ) => child.userData?.isSoftRopePreview === true );
+		return { top, bottom, controls, preview };
+
+	}
+
+	function findSoftRopeEndpointOf( object ) {
+
+		let cursor = object;
+		while ( cursor !== null && cursor !== undefined ) {
+
+			if ( cursor.userData?.ropeEnd === 'top' || cursor.userData?.ropeEnd === 'bottom' ) return cursor;
+			cursor = cursor.parent;
+
+		}
+		return null;
+
+	}
+
+	function getSoftRopeAnchorLocal( root, endpoint ) {
+
+		root.updateWorldMatrix( true, true );
+		let anchor = null;
+		endpoint.traverse( ( child ) => {
+
+			if ( anchor === null && child !== endpoint && child.userData?.ropeAnchor === true ) anchor = child;
+
+		} );
+		const target = anchor ?? endpoint;
+		const world = target.getWorldPosition( new THREE.Vector3() );
+		return root.worldToLocal( world );
+
+	}
+
+	function getSoftRopePathPoints( root, parts ) {
+
+		root.updateWorldMatrix( true, true );
+		const points = [ getSoftRopeAnchorLocal( root, parts.top ) ];
+		for ( const control of parts.controls ) {
+
+			const world = control.getWorldPosition( new THREE.Vector3() );
+			points.push( root.worldToLocal( world ) );
+
+		}
+		points.push( getSoftRopeAnchorLocal( root, parts.bottom ) );
+		return points;
+
+	}
+
+	function updateSoftRopePreview( parts, points ) {
+
+		if ( parts.preview && parts.preview.geometry ) {
+
+			parts.preview.geometry.setFromPoints( points );
+			parts.preview.geometry.computeBoundingSphere?.();
+
+		}
+
+	}
+
+	function enforceSoftRopePath( root, preferredLength ) {
+
+		const parts = collectSoftRopeParts( root );
+		if ( parts === null || parts.controls.length === 0 ) return null;
+		root.updateWorldMatrix( true, true );
+		const points = getSoftRopePathPoints( root, parts );
+		const chord = points[ 0 ].distanceTo( points[ points.length - 1 ] );
+		let target = Number( preferredLength );
+		if ( ! Number.isFinite( target ) || target <= 0 ) target = Number( root.userData?.ropeLengthM ) || chord;
+		if ( target < chord - 1e-6 ) {
+
+			// 两端超出固定绳长可达范围：绳长夹紧到弦长（近似直线）并同步 userData，避免无解投影
+			console.warn( '[软绳] 两端弦长 ' + chord.toFixed( 3 ) + ' 超过绳长 ' + target.toFixed( 3 ) + '，绳长更新为弦长。' );
+			target = chord;
+			writeRopeUserData( root, ( userData ) => {
+
+				userData.ropeLengthM = chord;
+
+			} );
+
+		}
+		const projected = projectPathToFixedLength( points, target, 128 );
+		if ( ! projected.ok ) {
+
+			console.warn( '[软绳] 固定绳长投影失败：' + projected.error );
+			return projected;
+
+		}
+		for ( let i = 0; i < parts.controls.length; i ++ ) {
+
+			parts.controls[ i ].position.copy( projected.points[ i + 1 ] );
+			parts.controls[ i ].updateMatrixWorld( true );
+
+		}
+		updateSoftRopePreview( parts, projected.points );
+		return projected;
+
+	}
+
+	const softRopeLastPathKeys = new WeakMap();
+	const softRopeEnforcingRoots = new WeakSet();
+	function handleSoftRopeObjectChanged( object ) {
+
+		if ( object === null || object === undefined ) return;
+		let root = null;
+		let cursor = object;
+		while ( cursor !== null && cursor !== undefined ) {
+
+			if ( cursor.userData?.isSoftRope === true ) { root = cursor; break; }
+			cursor = cursor.parent;
+
+		}
+		if ( root === null ) return;
+		// 仅当被移动对象是控制点或端点（或其子树）时才重新投影；根整体移动/旋转/缩放不改变局部路径
+		let involved = null;
+		cursor = object;
+		while ( cursor !== null && cursor !== root ) {
+
+			if ( cursor.userData?.isSoftRopeControlPoint === true || cursor.userData?.ropeEnd === 'top' || cursor.userData?.ropeEnd === 'bottom' ) { involved = cursor; break; }
+			cursor = cursor.parent;
+
+		}
+		if ( involved === null ) return;
+		const parts = collectSoftRopeParts( root );
+		if ( parts === null || parts.controls.length === 0 ) return;
+		const points = getSoftRopePathPoints( root, parts );
+		const key = points.map( ( p ) => p.x.toFixed( 5 ) + ',' + p.y.toFixed( 5 ) + ',' + p.z.toFixed( 5 ) ).join( '|' ) + '|' + String( root.userData?.ropeLengthM );
+		if ( softRopeLastPathKeys.get( root ) === key ) return;
+		if ( softRopeEnforcingRoots.has( root ) ) return;
+		softRopeEnforcingRoots.add( root );
+		try {
+
+			const result = enforceSoftRopePath( root, root.userData?.ropeLengthM );
+			const partsAfter = collectSoftRopeParts( root );
+			if ( partsAfter !== null ) {
+
+				const pointsAfter = getSoftRopePathPoints( root, partsAfter );
+				softRopeLastPathKeys.set( root, pointsAfter.map( ( p ) => p.x.toFixed( 5 ) + ',' + p.y.toFixed( 5 ) + ',' + p.z.toFixed( 5 ) ).join( '|' ) + '|' + String( root.userData?.ropeLengthM ) );
+
+			}
+			return result;
+
+		} finally {
+
+			softRopeEnforcingRoots.delete( root );
+
+		}
+
+	}
+
+	function updateSoftRopeUI( object ) {
+
+		const isSoftRopeRoot = object?.userData?.isSoftRope === true;
+		for ( const row of softRopeRootRows ) row.setHidden( ! isSoftRopeRoot );
+		const endpoint = findSoftRopeEndpointOf( object );
+		const showEndpointMass = endpoint !== null && object?.userData?.isLiftPoint !== true;
+		softRopeEndpointMassRow.setHidden( ! showEndpointMass );
+		if ( showEndpointMass ) {
+
+			softRopeEndpointMassLabel.setTextContent( ( endpoint.userData.ropeEnd === 'top' ? '顶部' : '底部' ) + '端点质量 (kg)' );
+			softRopeEndpointMassInput.setValue( endpoint.userData.endpointMassKg ?? ( endpoint.userData.ropeEnd === 'top' ? 0.2 : 0.5 ) );
+
+		}
+		if ( ! isSoftRopeRoot ) return;
+		for ( const key of Object.keys( softRopeNumberInputs ) ) {
+
+			const value = object.userData?.[ key ];
+			softRopeNumberInputs[ key ].setValue( value !== undefined ? value : SOFT_ROPE_DEFAULTS[ key ] );
+
+		}
+		for ( const key of Object.keys( softRopeCheckboxes ) ) softRopeCheckboxes[ key ].setValue( object.userData?.[ key ] === true );
+		const mode = object.userData?.solverMassScaleMode;
+		softRopeSolverMode.setValue( [ 'auto', 'off', 'manual' ].includes( mode ) ? mode : 'auto' );
+		const presetName = object.userData?.ropePreset;
+		softRopePreset.setValue( Object.prototype.hasOwnProperty.call( SOFT_ROPE_PRESETS, presetName ) ? presetName : 'custom' );
+
+	}
+
+	function refreshLiftPointPreAttachOptions( selected, inSoftRopeSubtree ) {
+
+		const options = { '': '（不预挂）' };
+		if ( editor.scene && typeof editor.scene.traverse === 'function' ) {
+
+			editor.scene.traverse( ( child ) => {
+
+				if ( child === selected ) return;
+				const isLiftable = child?.userData?.isLiftable === true;
+				const isSoftRope = child?.userData?.isSoftRope === true;
+				if ( isLiftable || ( isSoftRope && ! inSoftRopeSubtree ) ) {
+
+					options[ child.uuid ] = ( child.name || '未命名' ) + '（' + ( isSoftRope ? '软绳' : '可吊装' ) + '）';
+
+				}
+
+			} );
+
+		}
+		const current = selected?.userData?.preAttachPayloadId;
+		if ( typeof current === 'string' && current !== '' && ! Object.prototype.hasOwnProperty.call( options, current ) ) {
+
+			options[ current ] = current.slice( 0, 8 ) + '…（目标不存在）';
+
+		}
+		liftPointPreAttach.setOptions( options );
+		liftPointPreAttach.setValue( typeof current === 'string' && current !== '' ? current : '' );
+
+	}
+
 	editor.signals.objectSelected.add( function ( object ) {
 
 		if ( object === null ) return;
@@ -731,7 +1283,8 @@ function SidebarObject( editor ) {
 
 		// 挂点球（isLiftPoint）不随无人机 isFly 隐藏通用属性行，允许编辑其全部通用参数
 		const isLiftPoint = object?.userData?.isLiftPoint === true;
-		if ( ! isFly || isLiftPoint ) {
+		const isSoftRopeHelper = object?.userData?.isSoftRopeControlPoint === true || object?.userData?.isSoftRopePreview === true;
+		if ( ( ! isFly || isLiftPoint ) && ! isSoftRopeHelper ) {
 
 			collisionTypeRow.setHidden( false );
 			collisionTypeReadmeRow.setHidden( false );
@@ -1286,6 +1839,7 @@ function SidebarObject( editor ) {
 
 		if ( object !== editor.selected ) return;
 
+		handleSoftRopeObjectChanged( object );
 		updateUI( object );
 
 	} );
@@ -1336,18 +1890,23 @@ function SidebarObject( editor ) {
 
 		let isFly = object.userData?.isFly === true;
 		let hasLiftableAncestor = false;
+		let hasSoftRopeAncestor = false;
 		if ( typeof object.traverseAncestors === 'function' ) {
 			object.traverseAncestors( function ( a ) {
 				if ( a?.userData?.isFly === true ) isFly = true;
 				if ( a?.userData?.isLiftable === true ) hasLiftableAncestor = true;
+				if ( a?.userData?.isSoftRope === true ) hasSoftRopeAncestor = true;
 			} );
 		}
 		const isLiftPoint = object.userData?.isLiftPoint === true;
 		const isLiftableSelf = object.userData?.isLiftable === true;
 		const inLiftableSubtree = isLiftableSelf || hasLiftableAncestor;
+		const isSoftRopeSelf = object.userData?.isSoftRope === true;
+		const inSoftRopeSubtree = isSoftRopeSelf || hasSoftRopeAncestor;
+		const isSoftRopeHelper = object.userData?.isSoftRopeControlPoint === true || object.userData?.isSoftRopePreview === true;
 
 		// 仅普通对象可勾选“可吊装物体”：已有 isFly / isLiftPoint / isLiftable 祖先的对象隐藏勾选框，防止误建嵌套/挂点球误标
-		const showMarkRow = ! isFly && ! isLiftPoint && ! hasLiftableAncestor;
+		const showMarkRow = ! isFly && ! isLiftPoint && ! hasLiftableAncestor && ! inSoftRopeSubtree;
 		const showProps = ! isFly && isLiftableSelf;
 		// 挂点属性（抓取模式 / 只读说明）只在选中吊物子树的挂点（isLiftPoint，且不在飞机子树）时显示
 		const showLiftPointProps = isLiftPoint && ! isFly && inLiftableSubtree;
@@ -1359,6 +1918,37 @@ function SidebarObject( editor ) {
 		// 球面圆锥挂点自动使用 sphericalCone 模式，不显示 near/static 下拉框；球挂点显示
 		liftPointGrabModeRow.setHidden( ! showLiftPointProps || isSphericalConePoint );
 		liftPointCcdInfoRow.setHidden( ! showLiftPointProps );
+
+		// 球面圆锥挂点三开关：所有球面圆锥挂点（飞机/可吊装/软绳端点）均显示；缺省视为 true
+		const isConeFlagPoint = isLiftPoint && isSphericalConePoint;
+		liftConeHardLimitRow.row.setHidden( ! isConeFlagPoint );
+		liftConeSwingDampingRow.row.setHidden( ! isConeFlagPoint );
+		liftConeSwingCenteringRow.row.setHidden( ! isConeFlagPoint );
+		if ( isConeFlagPoint ) {
+
+			liftConeHardLimitRow.box.setValue( object.userData.liftConeHardLimitEnabled !== false );
+			liftConeSwingDampingRow.box.setValue( object.userData.liftConeSwingDampingEnabled !== false );
+			liftConeSwingCenteringRow.box.setValue( object.userData.liftConeSwingCenteringEnabled !== false );
+
+		}
+
+		// 预挂下拉：仅飞机子树挂点（可预挂可吊装物体/软绳）与软绳底部端点挂点（只能预挂可吊装物体）显示
+		let inSoftRopeBottomEndpoint = false;
+		if ( inSoftRopeSubtree ) {
+
+			let cursor = object;
+			while ( cursor !== null && cursor !== undefined ) {
+
+				if ( cursor.userData?.ropeEnd === 'bottom' ) { inSoftRopeBottomEndpoint = true; break; }
+				cursor = cursor.parent;
+
+			}
+
+		}
+		const showPreAttach = isLiftPoint && ( isFly || inSoftRopeBottomEndpoint );
+		liftPointPreAttachRow.setHidden( ! showPreAttach );
+		liftPointPreAttachReadmeRow.setHidden( ! showPreAttach );
+		if ( showPreAttach ) refreshLiftPointPreAttachOptions( object, inSoftRopeBottomEndpoint && ! isFly );
 
 		if ( showLiftPointProps ) {
 			liftPointGrabMode.setValue( object.userData.liftGrabMode === 'static' ? 'static' : 'near' );
@@ -1374,7 +1964,7 @@ function SidebarObject( editor ) {
 		// 例外：飞机挂点球（isFly 子树内且 isLiftPoint）属于可编辑的通用对象，不隐藏这些物理行；
 		// 吊物挂点球仍受 inLiftableSubtree 约束、保持原有隐藏行为（不动吊物挂点球）。
 		// 离开时恢复（isFly 与灯光对象的显隐由既有 objectSelected 监听负责，这里不覆盖）。
-		const hideIgnored = ( isFly && ! isLiftPoint ) || inLiftableSubtree;
+		const hideIgnored = ( isFly && ! isLiftPoint ) || inLiftableSubtree || inSoftRopeSubtree || isSoftRopeHelper;
 		forceNotSimpleCollisionTypeBoxRow.setHidden( hideIgnored );
 		skipChildrenRow.setHidden( hideIgnored );
 		cleanCollisionType.setHidden( hideIgnored );
@@ -1388,6 +1978,7 @@ function SidebarObject( editor ) {
 			isSensorBoxRow.setHidden( false );
 			isSensorBoxReadmeRow.setHidden( false );
 		}
+		updateSoftRopeUI( object );
 	}
 
 	function updateUI( object ) {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { UIRow } from './libs/ui.js';
 import { AddObjectCommand } from './commands/AddObjectCommand.js';
+import { SOFT_ROPE_DEFAULTS, computePathLength } from './SoftRopePathUtils.js';
 
 /**
  * 在“添加 → 吊装”子菜单中注册“添加挂载点球”与“添加球面圆锥挂载点”。
@@ -28,7 +29,7 @@ export function menuAddLift( submenu, editor, strings ) {
 		let cursor = selected;
 		while ( cursor !== null && cursor !== undefined ) {
 
-			if ( cursor.userData?.isFly === true || cursor.userData?.isLiftable === true ) {
+			if ( cursor.userData?.isFly === true || cursor.userData?.isLiftable === true || cursor.userData?.ropeEnd === 'top' || cursor.userData?.ropeEnd === 'bottom' ) {
 
 				return cursor;
 
@@ -56,6 +57,24 @@ export function menuAddLift( submenu, editor, strings ) {
 
 			window.alertDialog( '当前选中对象不在无人机（isFly）或可吊装物体（isLiftable）内，无法添加挂载点。请先添加无人机，或选中一个物体并在“对象”页勾选“可吊装物体”。' );
 			return null;
+
+		}
+
+		// 软绳端点：每个端点只允许一个用于 LiftHook 的挂点（顶部供飞机抓取、底部供下方吊物挂接）
+		if ( root.userData?.ropeEnd === 'top' || root.userData?.ropeEnd === 'bottom' ) {
+
+			let existingPointCount = 0;
+			root.traverse( function ( child ) {
+
+				if ( child?.userData?.isLiftPoint === true ) existingPointCount ++;
+
+			} );
+			if ( existingPointCount > 0 ) {
+
+				window.alertDialog( '该软绳端点已有一个挂载点，每个软绳端点只允许一个挂接用挂点。' );
+				return null;
+
+			}
 
 		}
 
@@ -118,7 +137,7 @@ export function menuAddLift( submenu, editor, strings ) {
 			collisionType: 'None',
 		};
 		// 吊物挂点球默认带 liftGrabMode: 'near'（抓取模式属于挂点属性）；飞机挂点球不写该字段
-		if ( root.userData?.isLiftable === true ) {
+		if ( root.userData?.isLiftable === true || root.userData?.ropeEnd === 'top' || root.userData?.ropeEnd === 'bottom' ) {
 
 			mesh.userData.liftGrabMode = 'near';
 
@@ -167,7 +186,7 @@ export function menuAddLift( submenu, editor, strings ) {
 			isLiftPoint: true,
 			collisionType: 'None',
 		};
-		if ( root.userData?.isLiftable === true ) {
+		if ( root.userData?.isLiftable === true || root.userData?.ropeEnd === 'top' || root.userData?.ropeEnd === 'bottom' ) {
 
 			mesh.userData.liftGrabMode = 'near';
 
@@ -179,5 +198,95 @@ export function menuAddLift( submenu, editor, strings ) {
 	} );
 
 	submenu.add( coneOption );
+
+	// ==================== 添加软绳（Bullet SoftBody 绳体 + 两端动态刚体 + LiftHook） ====================
+	// 默认结构：根 Group(userData.isSoftRope=true 及全部绳参数) → 顶部端点(ropeEnd='top')、底部端点(ropeEnd='bottom'，各带
+	// 一个占位碰撞体 Mesh 与一个 isLiftPoint 挂点球)、两个可拖拽控制点(isSoftRopeControlPoint + ropeControlIndex)、预览线。
+	const ropeOption = new UIRow();
+	ropeOption.setClass( 'option' );
+	ropeOption.setTextContent( '添加软绳' );
+
+	ropeOption.onClick( function () {
+
+		if ( editor.selected !== null ) {
+			// 软绳添加到场景根（与目标物体同级），位置取当前选中对象的世界位置或原点；此处默认放在原点
+		}
+		let index = 1;
+		const scene = editor.scene;
+		while ( scene.children.some( ( child ) => child.name === 'soft-rope-' + index ) ) index ++;
+
+		const root = new THREE.Group();
+		root.name = 'soft-rope-' + index;
+		root.userData = {
+			isSoftRope: true,
+			...SOFT_ROPE_DEFAULTS,
+			ropeLengthM: 4,
+		};
+		delete root.userData.endpointMassKgTop;
+		delete root.userData.endpointMassKgBottom;
+
+		// 默认路径：顶部(0,0,0) → 控制点1(0.5,-1.5,0) → 控制点2(-0.5,-2.5,0) → 底部(0,-4,0)，按实际折线弧长作为默认绳长，保证几何可行
+		const topPos = new THREE.Vector3( 0, 0, 0 );
+		const controlPos1 = new THREE.Vector3( 0.5, -1.5, 0 );
+		const controlPos2 = new THREE.Vector3( -0.5, -2.5, 0 );
+		const bottomPos = new THREE.Vector3( 0, -4, 0 );
+		const defaultPath = [ topPos, controlPos1, controlPos2, bottomPos ];
+		root.userData.ropeLengthM = Math.round( computePathLength( defaultPath ) * 1000 ) / 1000;
+
+		const endpointMaterial = new THREE.MeshStandardMaterial( { color: 0xff8a00, roughness: 0.6, metalness: 0.1 } );
+		const pointMaterial = new THREE.MeshStandardMaterial( { color: 0xffb300, wireframe: true } );
+
+		function makeEndpoint( role, pos, massKg ) {
+
+			const group = new THREE.Group();
+			group.name = 'rope-' + role;
+			group.position.copy( pos );
+			group.userData = { ropeEnd: role, endpointMassKg: massKg };
+
+			// 占位碰撞体：解码器按 BoundingBox 白名单生成另一端动态刚体；用户可替换为自定义模型并调整质量
+			const body = new THREE.Mesh( new THREE.BoxGeometry( 0.2, 0.2, 0.2 ), endpointMaterial );
+			body.name = 'rope-' + role + '-body';
+			body.userData = { collisionType: 'BoundingBox' };
+			group.add( body );
+
+			// 每个端点只允许一个用于 LiftHook 的挂点球：顶部供飞机抓取，底部供下方吊物挂接
+			const point = new THREE.Mesh( new THREE.SphereGeometry( 0.1, 16, 12 ), pointMaterial );
+			point.name = 'rope-' + role + '-lift-point';
+			point.position.set( 0, role === 'top' ? 0.15 : -0.15, 0 );
+			point.userData = { isLiftPoint: true, collisionType: 'None' };
+			group.add( point );
+			return group;
+
+		}
+
+		root.add( makeEndpoint( 'top', topPos, 0.2 ) );
+		root.add( makeEndpoint( 'bottom', bottomPos, 0.5 ) );
+
+		const controlMaterial = new THREE.MeshBasicMaterial( { color: 0xffd54f, wireframe: true } );
+		const controlGeometry = new THREE.SphereGeometry( 0.06, 10, 8 );
+		const cp1 = new THREE.Mesh( controlGeometry, controlMaterial );
+		cp1.name = 'soft-rope-control-0';
+		cp1.position.copy( controlPos1 );
+		cp1.userData = { isSoftRopeControlPoint: true, ropeControlIndex: 0 };
+		root.add( cp1 );
+		const cp2 = new THREE.Mesh( controlGeometry, controlMaterial );
+		cp2.name = 'soft-rope-control-1';
+		cp2.position.copy( controlPos2 );
+		cp2.userData = { isSoftRopeControlPoint: true, ropeControlIndex: 1 };
+		root.add( cp2 );
+
+		const previewGeometry = new THREE.BufferGeometry().setFromPoints( defaultPath );
+		const preview = new THREE.Line( previewGeometry, new THREE.LineBasicMaterial( { color: 0x00bcd4 } ) );
+		preview.name = 'soft-rope-preview';
+		preview.userData = { isSoftRopePreview: true };
+		root.add( preview );
+
+		root.updateMatrixWorld( true );
+		editor.execute( new AddObjectCommand( editor, root ) );
+		editor.select( root );
+
+	} );
+
+	submenu.add( ropeOption );
 
 }

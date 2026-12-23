@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 import { UIButton, UIInput, UIPanel, UIRow, UISelect, UIText, UITextArea } from './libs/ui.js';
 
+import { CloneMaterialCommand } from './commands/CloneMaterialCommand.js';
 import { SetMaterialCommand } from './commands/SetMaterialCommand.js';
 import { SetMaterialValueCommand } from './commands/SetMaterialValueCommand.js';
 
@@ -53,7 +54,22 @@ function SidebarMaterial( editor ) {
 
 	const materialUUIDRow = new UIRow();
 	const materialUUID = new UIInput().setWidth( '102px' ).setFontSize( '12px' ).setDisabled( true );
+
+	// 上游遗留问题（已知，本项目决定暂不修复，仅在此注释说明）：
+	// 这里的「更新」按钮只把当前材质实例的 uuid 字段改成新生成的 UUID，并不会复制材质，
+	// 因此共享同一材质实例的其他物体仍会联动变化。同时它没有同步 editor.materials 的字典键：
+	// Editor.addMaterial/removeMaterial 以 material.uuid 作为字典键增删，而该实例被改成新 uuid 后，
+	// 字典里以旧 uuid 保存的键并不会被迁移或删除——移除材质、引用计数归零时删不到旧键，
+	// 材质浏览器（Sidebar.Project.Materials.js 用 Object.values(editor.materials)）可能显示残留条目；
+	// 若之后该实例再次被 addMaterial 登记，旧键与新键会同时指向同一实例，材质浏览器出现两条重复条目；
+	// 撤销/重做只改回/再改实例字段，也不会修复字典键。该问题来自上游 three.js editor，当前不影响使用，
+	// 为避免后续同步上游时产生合并冲突，本项目不修改「更新」按钮的逻辑、也不改动 Editor 的字典维护方式
+	// （clear()/重新加载会重建字典，可恢复）。需要独立材质请在右侧「复制」按钮处创建新实例。
 	const materialUUIDRenew = new UIButton( strings.getKey( 'sidebar/material/new' ) ).setMarginLeft( '7px' );
+	// 侧栏宽度有限：识别码输入框与「更新」「复制」两个按钮同处一行。收紧两个按钮的水平内边距并禁止换行，
+	// 避免新增的「复制」按钮把「更新」和「复制」的文字都挤成两行竖排。这里只做本行布局适配，不改变「更新」按钮的逻辑。
+	materialUUIDRenew.dom.style.whiteSpace = 'nowrap';
+	materialUUIDRenew.dom.style.padding = '5px 4px';
 	materialUUIDRenew.onClick( function () {
 
 		materialUUID.setValue( THREE.MathUtils.generateUUID() );
@@ -61,9 +77,27 @@ function SidebarMaterial( editor ) {
 
 	} );
 
+	// 复制当前材质：保留类型、名称与全部材质属性设置，生成新的材质实例；仅把当前对象所选材质槽
+	// 的引用换成新实例，不改动仍共享旧材质的其他物体。维护动作统一交给 CloneMaterialCommand。
+	const materialUUIDCopy = new UIButton( strings.getKey( 'sidebar/material/copy' ) ).setMarginLeft( '4px' );
+	materialUUIDCopy.dom.style.whiteSpace = 'nowrap';
+	materialUUIDCopy.dom.style.padding = '5px 4px';
+	materialUUIDCopy.onClick( function () {
+
+		if ( currentObject === null || currentObject === undefined ) return;
+
+		const material = editor.getObjectMaterial( currentObject, currentMaterialSlot );
+
+		if ( material === null || material === undefined ) return;
+
+		editor.execute( new CloneMaterialCommand( editor, currentObject, currentMaterialSlot ) );
+
+	} );
+
 	materialUUIDRow.add( new UIText( strings.getKey( 'sidebar/material/uuid' ) ).setClass( 'Label' ) );
 	materialUUIDRow.add( materialUUID );
 	materialUUIDRow.add( materialUUIDRenew );
+	materialUUIDRow.add( materialUUIDCopy );
 
 	container.add( materialUUIDRow );
 

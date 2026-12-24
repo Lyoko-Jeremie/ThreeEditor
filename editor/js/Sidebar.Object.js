@@ -1315,6 +1315,7 @@ function SidebarObject( editor ) {
 		if ( object === null ) return;
 
 		let isFly = false;
+		let inSoftRopeSubtree = object?.userData?.isSoftRope === true;
 		if ( object?.userData?.isFly ) {
 
 			isFly = true;
@@ -1329,12 +1330,20 @@ function SidebarObject( editor ) {
 
 			}
 
+			if ( a?.userData?.isSoftRope === true ) {
+
+				inSoftRopeSubtree = true;
+
+			}
+
 		} );
 
 		// 挂点球（isLiftPoint）不随无人机 isFly 隐藏通用属性行，允许编辑其全部通用参数
 		const isLiftPoint = object?.userData?.isLiftPoint === true;
 		const isSoftRopeHelper = object?.userData?.isSoftRopeControlPoint === true || object?.userData?.isSoftRopePreview === true;
-		if ( ( ! isFly || isLiftPoint ) && ! isSoftRopeHelper ) {
+		// 软绳整体走软体仿真，不需要普通刚体配置；只有端点上的刚体（ropeEnd 子树中参与碰撞形状的对象）保留物理类型等刚体配置。
+		const isRopeRigidBody = inSoftRopeSubtree && isSoftRopeEndpointRigidBody( object );
+		if ( ( ! isFly || isLiftPoint ) && ! isSoftRopeHelper && ( ! inSoftRopeSubtree || isRopeRigidBody ) ) {
 
 			collisionTypeRow.setHidden( false );
 			collisionTypeReadmeRow.setHidden( false );
@@ -1935,6 +1944,24 @@ function SidebarObject( editor ) {
 		}
 	}
 
+	// 判断对象是否属于软绳端点上的刚体（端点自身或其子网格参与刚体碰撞形状构建）。
+	// 软绳根、控制点、预览、挂点（isLiftPoint）与锚点标记（ropeAnchor）都不属于刚体碰撞配置，需要隐藏物理类型等刚体物理行。
+	function isSoftRopeEndpointRigidBody( object ) {
+		if ( object === null || object === undefined ) return false;
+		if ( object.userData?.isLiftPoint === true || object.userData?.ropeAnchor === true ) return false;
+		if ( object.userData?.isSoftRopeControlPoint === true || object.userData?.isSoftRopePreview === true ) return false;
+		if ( object.userData?.ropeEnd === 'top' || object.userData?.ropeEnd === 'bottom' ) return true;
+		let inEndpoint = false;
+		let excluded = false;
+		if ( typeof object.traverseAncestors === 'function' ) {
+			object.traverseAncestors( function ( a ) {
+				if ( a?.userData?.ropeEnd === 'top' || a?.userData?.ropeEnd === 'bottom' ) inEndpoint = true;
+				if ( a?.userData?.isLiftPoint === true || a?.userData?.ropeAnchor === true || a?.userData?.isSoftRopeControlPoint === true || a?.userData?.isSoftRopePreview === true ) excluded = true;
+			} );
+		}
+		return inEndpoint && ! excluded;
+	}
+
 	function updateLiftVisibility( object ) {
 		if ( object === null || object === undefined ) return;
 
@@ -2014,7 +2041,9 @@ function SidebarObject( editor ) {
 		// 例外：飞机挂点球（isFly 子树内且 isLiftPoint）属于可编辑的通用对象，不隐藏这些物理行；
 		// 吊物挂点球仍受 inLiftableSubtree 约束、保持原有隐藏行为（不动吊物挂点球）。
 		// 离开时恢复（isFly 与灯光对象的显隐由既有 objectSelected 监听负责，这里不覆盖）。
-		const hideIgnored = ( isFly && ! isLiftPoint ) || inLiftableSubtree || inSoftRopeSubtree || isSoftRopeHelper;
+		// 软绳子树默认隐藏全部刚体物理配置；例外：端点上的刚体（ropeEnd 子树中用于构建端点碰撞形状的对象）保留这些行。
+		const isRopeRigidBody = inSoftRopeSubtree && isSoftRopeEndpointRigidBody( object );
+		const hideIgnored = ( isFly && ! isLiftPoint ) || inLiftableSubtree || ( inSoftRopeSubtree && ! isRopeRigidBody ) || isSoftRopeHelper;
 		forceNotSimpleCollisionTypeBoxRow.setHidden( hideIgnored );
 		skipChildrenRow.setHidden( hideIgnored );
 		cleanCollisionType.setHidden( hideIgnored );

@@ -13,6 +13,7 @@ export const SOFT_ROPE_DEFAULTS = Object.freeze({
 	ropeLengthM: 4,
 	ropeMassKg: 0.3,
 	ropeRadiusM: 0.02,
+	ropeVisualScheme: 'instanced',
 	ropeDamping: 0.05,
 	ropeFriction: 0.6,
 	ropeDrag: 0,

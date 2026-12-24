@@ -28,6 +28,11 @@ import { RemoveObjectCommand } from './commands/RemoveObjectCommand.js';
 
 import { SidebarObjectAnimation } from './Sidebar.Object.Animation.js';
 import { SOFT_ROPE_DEFAULTS, SOFT_ROPE_BOUNDS, SOFT_ROPE_PRESETS, projectPathToFixedLength } from './SoftRopePathUtils.js';
+import {
+	DEFAULT_SOFT_ROPE_PREVIEW_SCHEME,
+	SOFT_ROPE_PREVIEW_SCHEME_OPTIONS,
+	updateSoftRopePreviewVisual,
+} from './SoftRopePreviewVisual.js';
 
 // 物理类型下拉的全部选项（普通物体）
 const COLLISION_TYPE_OPTIONS_ALL = {
@@ -820,11 +825,37 @@ function SidebarObject( editor ) {
 			userData.ropePreset = name;
 
 		} );
+		const previewParts = collectSoftRopeParts( selected );
+		if ( previewParts !== null ) updateSoftRopePreview( selected, previewParts, getSoftRopePathPoints( selected, previewParts ) );
 		updateUI( selected );
 
 	} );
 	softRopePresetRow.add( new UIText( '参数预设' ).setClass( 'Label' ), softRopePreset );
 	addSoftRopeRootRow( softRopePresetRow );
+
+	// 绳体可视化方案：instanced=方案 B 圆柱实例+节点球（默认）；line=旧版一维细线；后续注册的新方案可通过同名 value 扩展
+	const softRopeVisualSchemeRow = new UIRow();
+	const softRopeVisualScheme = new UISelect().setOptions( { ...SOFT_ROPE_PREVIEW_SCHEME_OPTIONS } ).onChange( function () {
+
+		const selected = editor.selected;
+		if ( selected === null || selected === undefined || selected.userData?.isSoftRope !== true ) return;
+		const scheme = softRopeVisualScheme.getValue();
+		writeRopeUserData( selected, ( userData ) => {
+
+			userData.ropeVisualScheme = scheme;
+
+		} );
+		const parts = collectSoftRopeParts( selected );
+		if ( parts !== null ) {
+
+			if ( parts.preview ) parts.preview.userData.ropeVisualScheme = scheme;
+			updateSoftRopePreview( selected, parts, getSoftRopePathPoints( selected, parts ), scheme );
+
+		}
+
+	} );
+	softRopeVisualSchemeRow.add( new UIText( '绳体显示' ).setClass( 'Label' ), softRopeVisualScheme );
+	addSoftRopeRootRow( softRopeVisualSchemeRow );
 
 	function makeSoftRopeNumberRow( label, key ) {
 
@@ -872,6 +903,12 @@ function SidebarObject( editor ) {
 
 			} );
 			if ( key === 'ropeLengthM' ) enforceSoftRopePath( selected, num );
+			else if ( key === 'ropeRadiusM' ) {
+
+				const parts = collectSoftRopeParts( selected );
+				if ( parts !== null ) updateSoftRopePreview( selected, parts, getSoftRopePathPoints( selected, parts ) );
+
+			}
 
 		} );
 		row.add( new UIText( label ).setClass( 'Label' ), input );
@@ -1101,14 +1138,18 @@ function SidebarObject( editor ) {
 
 	}
 
-	function updateSoftRopePreview( parts, points ) {
+	/**
+	 * 刷新软绳预览对象：按 root.userData.ropeVisualScheme 选择预览渲染器（默认 instanced），
+	 * 半径取 root.userData.ropeRadiusM（与物理 ropeRadiusM 一致）。
+	 */
+	function updateSoftRopePreview( root, parts, points, schemeOverride ) {
 
-		if ( parts.preview && parts.preview.geometry ) {
-
-			parts.preview.geometry.setFromPoints( points );
-			parts.preview.geometry.computeBoundingSphere?.();
-
-		}
+		if ( parts === null || parts.preview === null || parts.preview === undefined ) return;
+		const rawScheme = schemeOverride ?? root?.userData?.ropeVisualScheme;
+		const scheme = typeof rawScheme === 'string' && rawScheme.trim() !== '' ? rawScheme.trim() : DEFAULT_SOFT_ROPE_PREVIEW_SCHEME;
+		const rawRadius = Number( root?.userData?.ropeRadiusM );
+		const radiusM = Number.isFinite( rawRadius ) && rawRadius > 0 ? rawRadius : SOFT_ROPE_DEFAULTS.ropeRadiusM;
+		updateSoftRopePreviewVisual( parts.preview, points, { scheme, radiusM, color: 0x00bcd4 } );
 
 	}
 
@@ -1146,7 +1187,7 @@ function SidebarObject( editor ) {
 			parts.controls[ i ].updateMatrixWorld( true );
 
 		}
-		updateSoftRopePreview( parts, projected.points );
+		updateSoftRopePreview( root, parts, projected.points );
 		return projected;
 
 	}
@@ -1227,6 +1268,15 @@ function SidebarObject( editor ) {
 		softRopeSolverMode.setValue( [ 'auto', 'off', 'manual' ].includes( mode ) ? mode : 'auto' );
 		const presetName = object.userData?.ropePreset;
 		softRopePreset.setValue( Object.prototype.hasOwnProperty.call( SOFT_ROPE_PRESETS, presetName ) ? presetName : 'custom' );
+		const visualSchemeName = object.userData?.ropeVisualScheme;
+		softRopeVisualScheme.setValue( typeof visualSchemeName === 'string' && Object.prototype.hasOwnProperty.call( SOFT_ROPE_PREVIEW_SCHEME_OPTIONS, visualSchemeName ) ? visualSchemeName : DEFAULT_SOFT_ROPE_PREVIEW_SCHEME );
+		// 选中软绳根或参数变化刷新时确保预览与当前方案/半径同步（兼容旧存档的 Line 预览自动升级为当前方案）
+		const previewParts = collectSoftRopeParts( object );
+		if ( previewParts !== null && previewParts.preview !== undefined ) {
+
+			updateSoftRopePreview( object, previewParts, getSoftRopePathPoints( object, previewParts ) );
+
+		}
 
 	}
 

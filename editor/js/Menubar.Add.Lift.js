@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { UIRow } from './libs/ui.js';
 import { AddObjectCommand } from './commands/AddObjectCommand.js';
 import { SOFT_ROPE_DEFAULTS, computePathLength } from './SoftRopePathUtils.js';
+import { updateSoftRopePreviewVisual } from './SoftRopePreviewVisual.js';
 
 /**
  * 在“添加 → 吊装”子菜单中注册“添加挂载点球”与“添加球面圆锥挂载点”。
@@ -275,11 +276,16 @@ export function menuAddLift( submenu, editor, strings ) {
 		cp2.userData = { isSoftRopeControlPoint: true, ropeControlIndex: 1 };
 		root.add( cp2 );
 
-		const previewGeometry = new THREE.BufferGeometry().setFromPoints( defaultPath );
-		const preview = new THREE.Line( previewGeometry, new THREE.LineBasicMaterial( { color: 0x00bcd4 } ) );
+		// 预览根为 Group（isSoftRopePreview 标记挂在它自身）；内部具体可视化由 SoftRopePreviewVisual 方案注册表按 ropeVisualScheme 创建
+		const preview = new THREE.Group();
 		preview.name = 'soft-rope-preview';
-		preview.userData = { isSoftRopePreview: true };
+		preview.userData = { isSoftRopePreview: true, ropeVisualScheme: root.userData.ropeVisualScheme };
 		root.add( preview );
+		updateSoftRopePreviewVisual( preview, defaultPath, {
+			scheme: root.userData.ropeVisualScheme,
+			radiusM: root.userData.ropeRadiusM,
+			color: 0x00bcd4,
+		} );
 
 		root.updateMatrixWorld( true );
 		editor.execute( new AddObjectCommand( editor, root ) );

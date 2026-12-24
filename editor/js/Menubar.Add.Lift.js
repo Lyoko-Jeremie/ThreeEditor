@@ -218,6 +218,9 @@ export function menuAddLift( submenu, editor, strings ) {
 
 		const root = new THREE.Group();
 		root.name = 'soft-rope-' + index;
+		// 默认把软绳整体放在 y=5m，底端 y=1m，避免在 y=0 地面/网格上新建时端点半嵌入或落到地面以下；
+		// 路径坐标保持相对根的局部坐标，绳长与形状不受根位置影响
+		root.position.set( 0, 5, 0 );
 		root.userData = {
 			isSoftRope: true,
 			...SOFT_ROPE_DEFAULTS,

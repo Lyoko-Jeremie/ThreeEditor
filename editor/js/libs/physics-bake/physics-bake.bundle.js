@@ -21958,6 +21958,88 @@ async function createPhysicsBakeZip(input) {
   });
   return { bytes, manifest };
 }
+function readZipEntry(zip, path) {
+  const file = zip.file(path);
+  if (!file) {
+    throw new Error(`[physics-bake] \u70D8\u7119\u5305\u7F3A\u5C11\u6587\u4EF6\uFF1A${path}`);
+  }
+  return file;
+}
+function isPhysicsBakeZipBytes(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  return bytes.byteLength >= 4 && bytes[0] === 80 && bytes[1] === 75 && (bytes[2] === 3 || bytes[2] === 5 || bytes[2] === 7);
+}
+async function unpackPhysicsBakeZip(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength === 0) {
+    throw new Error("[physics-bake] \u70D8\u7119\u5305\u4E3A\u7A7A");
+  }
+  if (!isPhysicsBakeZipBytes(bytes)) {
+    throw new Error("[physics-bake] \u4E0D\u662F\u6709\u6548\u7684 .zip.pt3 \u70D8\u7119\u5305\uFF08\u7F3A\u5C11 ZIP \u6587\u4EF6\u5934\uFF09");
+  }
+  let zip;
+  try {
+    zip = await import_jszip.default.loadAsync(bytes);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`[physics-bake] \u65E0\u6CD5\u89E3\u6790 .zip.pt3\uFF08ZIP \u89E3\u538B\u5931\u8D25\uFF09\uFF1A${reason}`);
+  }
+  const decoder = new TextDecoder();
+  const manifestBytes = await readZipEntry(zip, "manifest.json").async("uint8array");
+  let manifest;
+  try {
+    manifest = JSON.parse(decoder.decode(manifestBytes));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`[physics-bake] manifest.json \u4E0D\u662F\u6709\u6548\u7684 JSON\uFF1A${reason}`);
+  }
+  if (!manifest || manifest.format !== "pt3-bake-package") {
+    throw new Error(`[physics-bake] \u4E0D\u652F\u6301\u7684\u70D8\u7119\u5305\u683C\u5F0F\uFF1A${manifest && manifest.format}\uFF08\u671F\u671B pt3-bake-package\uFF09`);
+  }
+  if (manifest.schemaVersion !== 1) {
+    throw new Error(`[physics-bake] \u4E0D\u652F\u6301\u7684\u70D8\u7119\u5305 schemaVersion\uFF1A${manifest.schemaVersion}\uFF08\u671F\u671B 1\uFF09`);
+  }
+  if (!Array.isArray(manifest.entries)) {
+    throw new Error("[physics-bake] manifest.json \u7F3A\u5C11 entries \u5217\u8868");
+  }
+  const requiredPaths = ["project.json", "physics/scene.dna", "physics/bake.json"];
+  for (const path of requiredPaths) {
+    if (!manifest.entries.some((entry) => entry && entry.path === path)) {
+      throw new Error(`[physics-bake] manifest.json \u7F3A\u5C11\u6761\u76EE\uFF1A${path}`);
+    }
+  }
+  const dataByPath = /* @__PURE__ */ new Map();
+  for (const entry of manifest.entries) {
+    if (!entry || typeof entry.path !== "string" || entry.path.length === 0) {
+      throw new Error("[physics-bake] manifest.json \u7684 entries \u5B58\u5728\u65E0\u6548\u6761\u76EE");
+    }
+    const data = await readZipEntry(zip, entry.path).async("uint8array");
+    dataByPath.set(entry.path, data);
+    if (typeof entry.bytes === "number" && data.byteLength !== entry.bytes) {
+      throw new Error(`[physics-bake] ${entry.path} \u5927\u5C0F\u4E0E manifest.json \u4E0D\u4E00\u81F4\uFF08\u5B9E\u9645 ${data.byteLength}\uFF0C\u58F0\u660E ${entry.bytes}\uFF09`);
+    }
+    if (typeof entry.sha256 === "string" && entry.sha256.length > 0) {
+      const actual = await sha256Hex(data);
+      if (actual !== entry.sha256) {
+        throw new Error(`[physics-bake] ${entry.path} \u54C8\u5E0C\u4E0E manifest.json \u4E0D\u4E00\u81F4`);
+      }
+    }
+  }
+  const projectBytes = dataByPath.get("project.json");
+  const dna = dataByPath.get("physics/scene.dna");
+  const metadataBytes = dataByPath.get("physics/bake.json");
+  let metadata;
+  try {
+    metadata = JSON.parse(decoder.decode(metadataBytes));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`[physics-bake] physics/bake.json \u4E0D\u662F\u6709\u6548\u7684 JSON\uFF1A${reason}`);
+  }
+  if (!metadata || typeof metadata !== "object") {
+    throw new Error("[physics-bake] physics/bake.json \u5185\u5BB9\u65E0\u6548");
+  }
+  return { manifest, projectBytes, dna, metadata };
+}
 
 // PhantasyEngine/src/ThreeEditor/physics-build/dna/PhysicsDnaExporter.ts
 var SHAPE_TYPE_NAMES = {
@@ -22392,7 +22474,9 @@ async function bakePhysicsSceneToZip(options) {
 }
 export {
   bakePhysicsSceneToDna,
-  bakePhysicsSceneToZip
+  bakePhysicsSceneToZip,
+  isPhysicsBakeZipBytes,
+  unpackPhysicsBakeZip
 };
 /*! Bundled license information:
 

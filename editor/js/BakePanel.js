@@ -426,44 +426,37 @@ function openBakePanel( editor, options ) {
 
 	} );
 
-	// 导入 .zip.pt3 重新烘焙：解包校验（不校验 Ammo 版本是否一致，允许旧版本包导入后按当前 Ammo 重烘）
-	// → 解析包内原始 project.json 并在不破坏当前场景的前提下先完成校验 → 还原编辑器场景 → 自动开始物理烘焙。
+	// 导入 .zip.pt3 重新烘焙：只读取并检查包内 project.json，载入编辑器场景后按当前编辑器重新烘焙。
+	// 其他烘焙产物（manifest.json、physics/scene.dna、physics/bake.json 以及后续模块的生成物）不读取、不校验，
+	// 重新烘焙时全部重新生成；后续可能添加的设置文件同样只读取（不校验生成物）。
 	async function importAndRebake( file ) {
 
 		if ( state.status === 'running' ) return;
 
-		setImportStatus( '正在读取并校验烘焙包：' + file.name + '…', false );
+		setImportStatus( '正在读取烘焙包中的 project.json：' + file.name + '…', false );
 		try {
 
 			const mod = await import( './libs/physics-bake/physics-bake.bundle.js' );
 			const bytes = new Uint8Array( await file.arrayBuffer() );
-			const unpacked = await mod.unpackPhysicsBakeZip( bytes );
+			const loaded = await mod.readProjectFromPhysicsBakeZip( bytes );
+			const projectJson = loaded.projectJson;
 
-			// 先解析校验 project.json，通过后才清空/还原编辑器场景，避免坏包破坏当前编辑内容。
-			const projectJson = JSON.parse( new TextDecoder().decode( unpacked.projectBytes ) );
+			// 只检查 project.json 有效性，通过后才清空/还原编辑器场景，避免坏项目文件破坏当前编辑内容。
 			if ( ! projectJson || typeof projectJson !== 'object' || ! projectJson.scene || ! projectJson.metadata ) {
 
 				throw new Error( 'project.json 不是有效的 ThreeEditor 项目（缺少 metadata/scene）' );
 
 			}
 
-			const base = new URL( './libs/physics-bake/', import.meta.url );
-			const currentAmmoBasePath = new URL( './ammo-20261225-1553', base ).href.replace( /\/+$/, '' );
-			const currentBuildId = currentAmmoBasePath.split( '/' ).pop() || currentAmmoBasePath;
-			const importedBuildId = unpacked.metadata && unpacked.metadata.ammoBuildId;
-			const versionNote = importedBuildId && importedBuildId !== currentBuildId
-				? '导入包 Ammo 构建（' + importedBuildId + '）与当前编辑器（' + currentBuildId + '）不一致：已允许导入，重新烘焙将使用当前编辑器 Ammo 构建生成新的烘焙包。'
-				: '';
-
-			setImportStatus( '烘焙包校验通过（Ammo 构建：' + ( importedBuildId || '未知' ) + '，DNA 版本：' + ( unpacked.metadata && unpacked.metadata.ammoDnaVersion !== undefined ? unpacked.metadata.ammoDnaVersion : '未知' ) + '），正在还原编辑器场景…', false );
+			setImportStatus( 'project.json 校验通过，正在还原编辑器场景…', false );
 			await loadProjectJsonIntoEditor( editor, projectJson );
 
-			setImportStatus( '已从 ' + file.name + ' 还原场景。\n' + ( versionNote ? versionNote + '\n' : '' ) + '正在按当前编辑器 Ammo 重新烘焙…', false );
+			setImportStatus( '已从 ' + file.name + ' 还原场景。\n其他烘焙内容将在重新烘焙时按当前编辑器全部重新生成…', false );
 			await startPhysicsBake();
 
 			if ( state.status === 'done' ) {
 
-				setImportStatus( '已按当前编辑器 Ammo 重新烘焙完成。\n' + ( versionNote ? versionNote + '\n' : '' ) + '可点击下方「下载导出」获取新的 .zip.pt3 烘焙包。', false );
+				setImportStatus( '已按当前编辑器重新烘焙完成。\n可点击下方「下载导出」获取新的 .zip.pt3 烘焙包。', false );
 
 			} else if ( state.status === 'cancelled' ) {
 

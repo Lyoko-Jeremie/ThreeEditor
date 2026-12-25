@@ -22040,6 +22040,31 @@ async function unpackPhysicsBakeZip(input) {
   }
   return { manifest, projectBytes, dna, metadata };
 }
+async function readProjectFromPhysicsBakeZip(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength === 0) {
+    throw new Error("[physics-bake] \u70D8\u7119\u5305\u4E3A\u7A7A");
+  }
+  if (!isPhysicsBakeZipBytes(bytes)) {
+    throw new Error("[physics-bake] \u4E0D\u662F\u6709\u6548\u7684 .zip.pt3 \u70D8\u7119\u5305\uFF08\u7F3A\u5C11 ZIP \u6587\u4EF6\u5934\uFF09");
+  }
+  let zip;
+  try {
+    zip = await import_jszip.default.loadAsync(bytes);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`[physics-bake] \u65E0\u6CD5\u89E3\u6790 .zip.pt3\uFF08ZIP \u89E3\u538B\u5931\u8D25\uFF09\uFF1A${reason}`);
+  }
+  const projectBytes = await readZipEntry(zip, "project.json").async("uint8array");
+  let projectJson;
+  try {
+    projectJson = JSON.parse(new TextDecoder().decode(projectBytes));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`[physics-bake] project.json \u4E0D\u662F\u6709\u6548\u7684 JSON\uFF1A${reason}`);
+  }
+  return { projectBytes, projectJson };
+}
 
 // PhantasyEngine/src/ThreeEditor/physics-build/dna/PhysicsDnaExporter.ts
 var SHAPE_TYPE_NAMES = {
@@ -22476,6 +22501,7 @@ export {
   bakePhysicsSceneToDna,
   bakePhysicsSceneToZip,
   isPhysicsBakeZipBytes,
+  readProjectFromPhysicsBakeZip,
   unpackPhysicsBakeZip
 };
 /*! Bundled license information:

@@ -21919,29 +21919,27 @@ function deriveAmmoBuildId(basePath) {
   const segs = normalized.split(/[\\/]/).filter(Boolean);
   return segs.length > 0 ? segs[segs.length - 1] : "unknown";
 }
-function safeSceneFileName(fileName) {
-  const base = String(fileName || "").split(/[\\/]/).pop() || "";
-  const cleaned = base.replace(/[^\w.\-]+/g, "_").replace(/^\.+/, "");
-  return cleaned || "scene.glb";
-}
 
 // PhantasyEngine/src/ThreeEditor/physics-build/dna/PhysicsBakeZip.ts
 var import_jszip = __toESM(require_jszip_min());
 var PHYSICS_BAKE_SCENE_METERS_PER_UNIT = 0.1;
 async function createPhysicsBakeZip(input) {
   const encoder = new TextEncoder();
-  const sceneName = safeSceneFileName(input.sceneFile.file);
-  const scenePath = `scene/${sceneName}`;
-  const sceneBytes = input.sceneFile.bytes instanceof Uint8Array ? input.sceneFile.bytes : new Uint8Array(input.sceneFile.bytes);
+  const projectBytes = input.projectBytes instanceof Uint8Array ? input.projectBytes : new Uint8Array(input.projectBytes);
+  const projectSha256 = await sha256Hex(projectBytes);
+  if (input.metadata?.sourceScene?.sha256 && input.metadata.sourceScene.sha256 !== projectSha256) {
+    throw new Error("[physics-bake] project.json \u4E0E bake.json sourceScene.sha256 \u4E0D\u4E00\u81F4");
+  }
   const metadataJson = encoder.encode(JSON.stringify(input.metadata, null, 2));
   const entries = [
-    { path: scenePath, kind: "scene", schemaVersion: 1, bytes: sceneBytes.byteLength, sha256: await sha256Hex(sceneBytes) },
+    { path: "project.json", kind: "project", schemaVersion: 1, bytes: projectBytes.byteLength, sha256: projectSha256 },
     { path: "physics/scene.dna", kind: "physics", schemaVersion: 1, bytes: input.dna.byteLength, sha256: await sha256Hex(input.dna) },
     { path: "physics/bake.json", kind: "physicsMetadata", schemaVersion: 1, bytes: metadataJson.byteLength, sha256: await sha256Hex(metadataJson) }
   ];
   const manifest = {
     schemaVersion: 1,
-    packageId: `physics-bake-${entries[0].sha256.slice(0, 16)}`,
+    format: "pt3-bake-package",
+    packageId: `bake-${projectSha256.slice(0, 16)}`,
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),
     generator: input.generator ?? { name: "phantasy-island-physics-bake", version: "1.0.0" },
     units: { metersPerSceneUnit: PHYSICS_BAKE_SCENE_METERS_PER_UNIT },
@@ -21950,7 +21948,7 @@ async function createPhysicsBakeZip(input) {
   const manifestJson = encoder.encode(JSON.stringify(manifest, null, 2));
   const zip = new import_jszip.default();
   zip.file("manifest.json", manifestJson);
-  zip.file(scenePath, sceneBytes);
+  zip.file("project.json", projectBytes);
   zip.file("physics/scene.dna", input.dna);
   zip.file("physics/bake.json", metadataJson);
   const bytes = await zip.generateAsync({
@@ -22384,7 +22382,7 @@ async function bakePhysicsSceneToZip(options) {
   throwIfAborted(options.signal);
   report({ phase: "zip", percent: 99, done: result.stats.nodes, total: Math.max(1, result.stats.totalMeshes), message: "\u6253\u5305 zip" });
   const { bytes: zip, manifest } = await createPhysicsBakeZip({
-    sceneFile: options.sourceScene,
+    projectBytes: options.sourceScene.bytes,
     dna: result.dna,
     metadata: result.metadata,
     generator: options.generator

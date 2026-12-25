@@ -22283,6 +22283,11 @@ var OfflinePhysicsBakeHost = class {
   bodyCount = 0;
   // mapRight 会并发调用多个节点的 settleMeshNode，不能用单个“当前节点”字段归属刚体；以网格对象为键登记待捕获条目。
   pendingEntries = /* @__PURE__ */ new WeakMap();
+  // 与运行时同语义的排除集合：运行时成功接管的 liftable 根会被包进 wrapper（后续组遍历排除 wrapper），
+  // 软绳根会加入 _softRopeRoots 被排除；离线烘焙不修改临时场景树，因此用此集合在组遍历中跳过这些根。
+  // 否则带子对象的根 Mesh（如 isLiftable 的 Box 挂着 lift-cone 子节点）会在阶段一（根层 Mesh）与
+  // 阶段二（有 children 的根对象）各记录一次 runtimeOnly，导致 bake.json 节点序列与运行时错位。
+  excludedFromGroupTraversal = /* @__PURE__ */ new Set();
   kernel;
   generation = 0;
   emitProgress;
@@ -22304,8 +22309,8 @@ var OfflinePhysicsBakeHost = class {
   isFlyMesh(m) {
     return isMapV3ThreeMapUserDataTypeFly(m?.userData);
   }
-  isExcludedFromGroupTraversal(_T) {
-    return false;
+  isExcludedFromGroupTraversal(T) {
+    return this.excludedFromGroupTraversal.has(T);
   }
   loadProgressMeshPlus(_c = 1) {
     return Promise.resolve();
@@ -22318,9 +22323,11 @@ var OfflinePhysicsBakeHost = class {
   }
   async processSoftRopeRoot(root) {
     this.recordRuntimeOnly(root, "softRope");
+    this.excludedFromGroupTraversal.add(root);
   }
   async processLiftableRoot(root) {
     this.recordRuntimeOnly(root, "liftable");
+    this.excludedFromGroupTraversal.add(root);
     return true;
   }
   async settleMeshNode(M, physicsConfigInfo, _phase, gen) {

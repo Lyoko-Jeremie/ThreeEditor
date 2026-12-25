@@ -28,8 +28,8 @@ function MenubarBake( editor ) {
 	} );
 	options.add( option );
 
-	// 导入 .zip.pt3 重新烘焙：选择离线烘焙包 → 解包校验 → 用包内 project.json 还原编辑器场景
-	// → 打开烘焙面板并自动按当前编辑器 Ammo 重新烘焙（允许旧 Ammo 构建版本的包导入后重烘）。
+	// 导入 .zip.pt3 文件：选择离线烘焙包 → 只读取并检查包内 project.json → 用 project.json 还原编辑器场景。
+	// 不自动重新烘焙：需要按当前编辑器重新生成烘焙内容时，由用户点击烘焙面板中的「开始烘焙」。
 
 	const importInput = document.createElement( 'input' );
 	importInput.type = 'file';
@@ -48,7 +48,7 @@ function MenubarBake( editor ) {
 
 	const importOption = new UIRow();
 	importOption.setClass( 'option' );
-	importOption.setTextContent( '导入 .zip.pt3 重新烘焙' );
+	importOption.setTextContent( '导入 .zip.pt3 文件' );
 	importOption.onClick( function () {
 
 		importInput.click();

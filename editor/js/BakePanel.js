@@ -54,7 +54,7 @@ function formatBytes( n ) {
 }
 
 // 用导入包内的 project.json 还原编辑器场景：与「文件 → 打开」同一路径（editor.clear() → editor.fromJSON）。
-// fromJSON 是异步的（ObjectLoader.parseAsync），这里等待场景恢复完成后再继续重新烘焙。
+// fromJSON 是异步的（ObjectLoader.parseAsync），这里等待场景恢复完成后再提示导入结果（不自动重新烘焙）。
 function loadProjectJsonIntoEditor( editor, projectJson ) {
 
 	return new Promise( function ( resolve, reject ) {
@@ -426,10 +426,10 @@ function openBakePanel( editor, options ) {
 
 	} );
 
-	// 导入 .zip.pt3 重新烘焙：只读取并检查包内 project.json，载入编辑器场景后按当前编辑器重新烘焙。
+	// 导入 .zip.pt3 文件：只读取并检查包内 project.json 并载入编辑器场景；不自动重新烘焙。
 	// 其他烘焙产物（manifest.json、physics/scene.dna、physics/bake.json 以及后续模块的生成物）不读取、不校验，
-	// 重新烘焙时全部重新生成；后续可能添加的设置文件同样只读取（不校验生成物）。
-	async function importAndRebake( file ) {
+	// 后续可能添加的设置文件同样只读取（不校验生成物）；需要重新生成时由用户点击下方「开始烘焙」。
+	async function importPackage( file ) {
 
 		if ( state.status === 'running' ) return;
 
@@ -451,33 +451,18 @@ function openBakePanel( editor, options ) {
 			setImportStatus( 'project.json 校验通过，正在还原编辑器场景…', false );
 			await loadProjectJsonIntoEditor( editor, projectJson );
 
-			setImportStatus( '已从 ' + file.name + ' 还原场景。\n其他烘焙内容将在重新烘焙时按当前编辑器全部重新生成…', false );
-			await startPhysicsBake();
-
-			if ( state.status === 'done' ) {
-
-				setImportStatus( '已按当前编辑器重新烘焙完成。\n可点击下方「下载导出」获取新的 .zip.pt3 烘焙包。', false );
-
-			} else if ( state.status === 'cancelled' ) {
-
-				setImportStatus( '已取消重新烘焙（场景已从导入包还原）。', true );
-
-			} else if ( state.status === 'error' ) {
-
-				setImportStatus( '重新烘焙失败：' + ( state.error || state.message || '未知错误' ), true );
-
-			}
+			setImportStatus( '已从 ' + file.name + ' 还原场景。\n未自动重新烘焙：需要重新生成烘焙内容时，请点击下方「开始烘焙」。', false );
 
 		} catch ( error ) {
 
-			console.error( '[bake-export] 导入 .zip.pt3 重新烘焙失败', error );
+			console.error( '[bake-export] 导入 .zip.pt3 文件失败', error );
 			setImportStatus( '导入失败：' + ( error && error.message ? error.message : String( error ) ), true );
 
 		}
 
 	}
 
-	// 导入 .zip.pt3 重新烘焙会替换整个场景：打开面板时先清掉上一次烘焙的旧结果，避免在还原/重烘期间显示旧包摘要。
+	// 导入 .zip.pt3 文件会替换整个场景：打开面板时先清掉上一次烘焙的旧结果，避免在导入还原期间显示旧包摘要。
 	if ( options && options.importFile && state.status !== 'running' ) {
 
 		state.status = 'idle';
@@ -494,7 +479,7 @@ function openBakePanel( editor, options ) {
 
 	if ( options && options.importFile ) {
 
-		importAndRebake( options.importFile );
+		importPackage( options.importFile );
 
 	}
 

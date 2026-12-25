@@ -22442,7 +22442,7 @@ async function bakePhysicsSceneToDna(options) {
   const sourceSha256 = await sha256Hex(sourceScene.bytes);
   const ammoBuildId = options.ammoBuildId ?? deriveAmmoBuildId(ammoBasePath);
   throwIfAborted(signal);
-  const loader = new AmmoLoader({ basePath: ammoBasePath });
+  const loader = new AmmoLoader({ basePath: ammoBasePath, factory: options.ammoFactory });
   const vhacd = createVhacdWorkerPool(vhacdWorkerUrl, signal);
   let physics;
   try {

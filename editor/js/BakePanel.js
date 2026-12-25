@@ -29,7 +29,8 @@ const BAKE_MODULES = [
 	},
 ];
 
-// 面板状态在模块级保存：关闭面板后重新打开仍可看到上一次的结果与下载按钮。
+// 面板状态在模块级保存：关闭面板后重新打开仍可看到上一次的结果与下载按钮（同一场景内）；
+// 新建/打开/导入场景（editor.clear() → editorCleared）时会清空结果缓存并重置界面。
 const bakeState = {
 	physics: {
 		status: 'idle', // idle | running | done | error | cancelled
@@ -38,11 +39,84 @@ const bakeState = {
 		total: 0,
 		message: '',
 		controller: null,
+		worker: null,
+		runId: 0,
 		result: null,
 		error: null,
 		projectBytes: 0,
 	},
 };
+
+// 当前打开面板（若有）在场景被清空/替换时用于重置界面显示；面板关闭后置 null。
+let activeBakePanelReset = null;
+// 每个 editor 只挂一次 editorCleared 监听：新建/打开/导入 .zip.pt3 都经 editor.clear() 触发该信号。
+const bakeCleanupEditors = new WeakSet();
+
+function abortActivePhysicsWorker() {
+
+	const state = bakeState.physics;
+	if ( state.worker ) {
+
+		try {
+
+			state.worker.terminate();
+
+		} catch ( error ) {
+
+			// ignore
+
+		}
+		state.worker = null;
+
+	}
+	if ( state.controller ) {
+
+		const controller = state.controller;
+		state.controller = null;
+		try {
+
+			controller.abort();
+
+		} catch ( error ) {
+
+			// ignore
+
+		}
+
+	}
+
+}
+
+// 新载入/打开场景后清除烘焙界面与内存缓存：终止运行中的烘焙 Worker、abort 旧任务、清空结果对象与导入提示。
+function resetPhysicsBakeOnSceneCleared() {
+
+	const state = bakeState.physics;
+	// 递增 runId：旧烘焙的进度/结果/异常回调与 finally 都会因 runId 不匹配而失效，不再改动新状态。
+	state.runId ++;
+	abortActivePhysicsWorker();
+	state.status = 'idle';
+	state.percent = 0;
+	state.done = 0;
+	state.total = 0;
+	state.message = '';
+	state.result = null;
+	state.error = null;
+	state.projectBytes = 0;
+	if ( activeBakePanelReset ) activeBakePanelReset();
+
+}
+
+function ensureSceneClearedCleanup( editor ) {
+
+	if ( ! editor || ! editor.signals || ! editor.signals.editorCleared || bakeCleanupEditors.has( editor ) ) return;
+	bakeCleanupEditors.add( editor );
+	editor.signals.editorCleared.add( function () {
+
+		resetPhysicsBakeOnSceneCleared();
+
+	} );
+
+}
 
 function formatBytes( n ) {
 
@@ -109,6 +183,7 @@ function loadProjectJsonIntoEditor( editor, projectJson ) {
 
 function openBakePanel( editor, options ) {
 
+	ensureSceneClearedCleanup( editor );
 	if ( document.querySelector( '[data-bake-panel]' ) ) return;
 
 	const state = bakeState.physics;
@@ -282,9 +357,24 @@ function openBakePanel( editor, options ) {
 			}
 			summaryEl.appendChild( listEl );
 
+		} else {
+
+			// 场景被清空/替换后不仅隐藏结果区，也清掉旧结果摘要 DOM（避免界面残留旧烘焙内容）。
+			summaryEl.innerHTML = '';
+
 		}
 
 	}
+
+	// 场景被清空/替换时由模块级监听调用：清空导入状态提示并刷新为初始界面（若面板仍打开）。
+	function onSceneClearedUI() {
+
+		setImportStatus( '', false );
+		refresh();
+
+	}
+
+	activeBakePanelReset = onSceneClearedUI;
 
 	function cancelPhysicsBake() {
 
@@ -299,9 +389,11 @@ function openBakePanel( editor, options ) {
 
 		if ( state.status === 'running' ) return;
 
+		const runId = ++ state.runId;
 		const controller = new AbortController();
 		state.status = 'running';
 		state.controller = controller;
+		state.worker = null;
 		state.percent = 0;
 		state.done = 0;
 		state.total = 0;
@@ -310,47 +402,141 @@ function openBakePanel( editor, options ) {
 		state.error = null;
 		refresh();
 
-		let tempScene = null;
-
 		try {
 
+			// 先让出一次事件循环，让「准备数据…」状态先绘制出来，再进行下面的同步 project.json 序列化。
+			await new Promise( function ( resolve ) {
+
+				setTimeout( resolve, 0 );
+
+			} );
+			if ( state.runId !== runId ) return;
+			if ( controller.signal.aborted ) {
+
+				state.status = 'cancelled';
+				state.message = '已取消';
+				return;
+
+			}
+
 			// 与「文件 → 保存」一致：保存按钮即 JSON.stringify( editor.toJSON() ) 写入 project.json。
+			// 主线程只负责这一步（读取编辑器场景）；场景重建、物理构建、DNA 导出、打包 zip 全部在 Worker 中执行。
 			const projectJson = JSON.stringify( editor.toJSON() );
 			const projectBytes = new TextEncoder().encode( projectJson );
 			state.projectBytes = projectBytes.byteLength;
 
-			// 烘焙工作树：克隆编辑器场景（保留几何类型/层级/userData；几何/材质为共享引用，不能 dispose）。
-			// 不能用 GLB 重新加载：那会把几何变成通用 BufferGeometry，使简单几何白名单失效、物理分派与在线不一致。
-			tempScene = editor.scene.clone( true );
-			tempScene.name = 'PhysicsBakeTempScene';
-
-			state.message = '加载烘焙模块…';
-			refresh();
-
-			const mod = await import( './libs/physics-bake/physics-bake.bundle.js' );
 			const base = new URL( './libs/physics-bake/', import.meta.url );
+			const workerUrl = new URL( './physics-bake.worker.js', base ).href;
 			const ammoBasePath = new URL( './ammo-20261225-1553', base ).href.replace( /\/+$/, '' );
 			const vhacdWorkerUrl = new URL( './vhacd-bake-worker.js', base ).href;
 
-			const result = await mod.bakePhysicsSceneToZip( {
-				scene: tempScene,
-				ammoBasePath: ammoBasePath,
-				vhacdWorkerUrl: vhacdWorkerUrl,
-				sourceScene: { file: 'project.json', bytes: projectBytes },
-				signal: controller.signal,
-				onProgress: function ( p ) {
+			state.message = '启动烘焙 Worker…';
+			refresh();
 
-					if ( state.status !== 'running' || controller.signal.aborted ) return;
-					state.percent = Math.max( 0, Math.min( 100, p.percent || 0 ) );
-					state.done = p.done || 0;
-					state.total = p.total || 0;
-					state.message = p.message || p.phase || '';
-					refresh();
+			const worker = new Worker( workerUrl );
+			state.worker = worker;
 
-				},
+			const result = await new Promise( function ( resolve, reject ) {
+
+				let settled = false;
+
+				function finish( fn, value ) {
+
+					if ( settled ) return;
+					settled = true;
+					controller.signal.removeEventListener( 'abort', onAbort );
+					try {
+
+						worker.terminate();
+
+					} catch ( error ) {
+
+						// ignore
+
+					}
+					if ( state.worker === worker ) state.worker = null;
+					fn( value );
+
+				}
+
+				function onAbort() {
+
+					const error = new Error( '物理烘焙已取消' );
+					error.name = 'AbortError';
+					finish( reject, error );
+
+				}
+
+				controller.signal.addEventListener( 'abort', onAbort, { once: true } );
+				if ( controller.signal.aborted ) {
+
+					onAbort();
+					return;
+
+				}
+
+				worker.onmessage = function ( event ) {
+
+					const message = event.data;
+					if ( ! message || typeof message !== 'object' ) return;
+					if ( message.id !== runId ) return;
+
+					if ( message.type === 'progress' ) {
+
+						const p = message.progress || {};
+						if ( state.runId !== runId || state.status !== 'running' || controller.signal.aborted ) return;
+						state.percent = Math.max( 0, Math.min( 100, p.percent || 0 ) );
+						state.done = p.done || 0;
+						state.total = p.total || 0;
+						state.message = p.message || p.phase || '';
+						refresh();
+
+					} else if ( message.type === 'result' ) {
+
+						finish( resolve, message.result );
+
+					} else if ( message.type === 'error' ) {
+
+						const info = message.error || {};
+						const error = new Error( info.message || '物理烘焙失败' );
+						if ( info.name ) error.name = info.name;
+						finish( reject, error );
+
+					}
+
+				};
+				worker.onerror = function ( event ) {
+
+					const message = ( event && event.message ) ? event.message : '未知 Worker 错误';
+					finish( reject, new Error( '[physics-bake] Worker 执行失败：' + message ) );
+
+				};
+				worker.onmessageerror = function () {
+
+					finish( reject, new Error( '[physics-bake] Worker 消息反序列化失败' ) );
+
+				};
+
+				try {
+
+					// projectBytes 转移给 Worker（主线程不再需要字节本体，只保留长度用于统计）。
+					worker.postMessage( {
+						type: 'bake',
+						id: runId,
+						projectBytes: projectBytes,
+						ammoBasePath: ammoBasePath,
+						vhacdWorkerUrl: vhacdWorkerUrl,
+					}, [ projectBytes.buffer ] );
+
+				} catch ( error ) {
+
+					finish( reject, error );
+
+				}
+
 			} );
 
-			if ( state.status === 'running' && ! controller.signal.aborted ) {
+			if ( state.runId === runId && state.status === 'running' && ! controller.signal.aborted ) {
 
 				state.result = result;
 				state.status = 'done';
@@ -363,7 +549,7 @@ function openBakePanel( editor, options ) {
 
 		} catch ( error ) {
 
-			if ( state.status === 'running' ) {
+			if ( state.runId === runId && state.status === 'running' ) {
 
 				const aborted = controller.signal.aborted || ( error && error.name === 'AbortError' );
 				if ( aborted ) {
@@ -384,11 +570,26 @@ function openBakePanel( editor, options ) {
 
 		} finally {
 
-			// tempScene 是 editor.scene 的克隆，共享几何/材质，不能 dispose（否则编辑器场景会被破坏）。
-			// 物理体/worker 的生命周期在 exporter 内部已清理。
-			tempScene = null;
-			state.controller = null;
-			refresh();
+			if ( state.runId === runId ) {
+
+				if ( state.worker ) {
+
+					try {
+
+						state.worker.terminate();
+
+					} catch ( error ) {
+
+						// ignore
+
+					}
+					state.worker = null;
+
+				}
+				state.controller = null;
+				refresh();
+
+			}
 
 		}
 
@@ -423,6 +624,7 @@ function openBakePanel( editor, options ) {
 
 		if ( state.status === 'running' ) return;
 		if ( overlay.parentNode ) overlay.parentNode.removeChild( overlay );
+		if ( activeBakePanelReset === onSceneClearedUI ) activeBakePanelReset = null;
 
 	} );
 

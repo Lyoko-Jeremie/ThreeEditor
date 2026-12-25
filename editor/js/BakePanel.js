@@ -44,11 +44,17 @@ const bakeState = {
 		result: null,
 		error: null,
 		projectBytes: 0,
+		startedAt: null, // 本次烘焙开始时刻（performance.now()）；null 表示未在计时
+		elapsedMs: 0,
 	},
 };
 
 // 当前打开面板（若有）在场景被清空/替换时用于重置界面显示；面板关闭后置 null。
 let activeBakePanelReset = null;
+// 当前打开面板的界面刷新函数（计时器每 100ms 用它刷新已耗时显示）；面板关闭后置 null。
+let activeBakePanelRefresh = null;
+// 已耗时计时器的 setInterval 句柄；仅在 running 状态存在，结束/取消/出错/场景清理时清除。
+let physicsElapsedTimerId = null;
 // 每个 editor 只挂一次 editorCleared 监听：新建/打开/导入 .zip.pt3 都经 editor.clear() 触发该信号。
 const bakeCleanupEditors = new WeakSet();
 
@@ -94,6 +100,7 @@ function resetPhysicsBakeOnSceneCleared() {
 	// 递增 runId：旧烘焙的进度/结果/异常回调与 finally 都会因 runId 不匹配而失效，不再改动新状态。
 	state.runId ++;
 	abortActivePhysicsWorker();
+	stopElapsedTimer();
 	state.status = 'idle';
 	state.percent = 0;
 	state.done = 0;
@@ -102,6 +109,8 @@ function resetPhysicsBakeOnSceneCleared() {
 	state.result = null;
 	state.error = null;
 	state.projectBytes = 0;
+	state.startedAt = null;
+	state.elapsedMs = 0;
 	if ( activeBakePanelReset ) activeBakePanelReset();
 
 }
@@ -124,6 +133,48 @@ function formatBytes( n ) {
 	if ( n < 1024 ) return n + ' B';
 	if ( n < 1024 * 1024 ) return ( n / 1024 ).toFixed( 1 ) + ' KB';
 	return ( n / 1024 / 1024 ).toFixed( 2 ) + ' MB';
+
+}
+
+// 已耗时显示：60 秒内保留 1 位小数（短耗时也能看到计时在走），超过 60 秒显示「分 秒」。
+function formatElapsed( ms ) {
+
+	const value = ( typeof ms === 'number' && isFinite( ms ) && ms > 0 ) ? ms : 0;
+	if ( value < 60000 ) return ( value / 1000 ).toFixed( 1 ) + ' 秒';
+	const totalSeconds = Math.floor( value / 1000 );
+	return Math.floor( totalSeconds / 60 ) + ' 分 ' + String( totalSeconds % 60 ).padStart( 2, '0' ) + ' 秒';
+
+}
+
+function stopElapsedTimer() {
+
+	if ( physicsElapsedTimerId !== null ) {
+
+		clearInterval( physicsElapsedTimerId );
+		physicsElapsedTimerId = null;
+
+	}
+
+}
+
+// 独立的 100ms 计时器：不依赖 Worker 进度消息，即使当前阶段长时间没有进度回报（例如加载 Ammo / VHACD / DNA 导出），
+// 界面上的「已耗时」也会持续跳动，让用户知道烘焙仍在进行而不是卡死。
+function startElapsedTimer() {
+
+	stopElapsedTimer();
+	physicsElapsedTimerId = setInterval( function () {
+
+		const state = bakeState.physics;
+		if ( state.status !== 'running' || state.startedAt === null ) {
+
+			stopElapsedTimer();
+			return;
+
+		}
+		state.elapsedMs = Math.max( 0, performance.now() - state.startedAt );
+		if ( activeBakePanelRefresh ) activeBakePanelRefresh();
+
+	}, 100 );
 
 }
 
@@ -203,7 +254,10 @@ function openBakePanel( editor, options ) {
 			'<div style="font-size:13px;font-weight:600;">' + mod.title + '</div>' +
 			'<div style="font-size:12px;color:#777;margin-top:2px;">' + mod.description + '</div>' +
 			'<div style="height:8px;background:#e8eaed;border-radius:4px;overflow:hidden;margin-top:8px;"><div data-bake-bar="' + mod.id + '" style="height:100%;width:0%;background:#2196f3;transition:width 0.15s;"></div></div>' +
-			'<div data-bake-status="' + mod.id + '" style="font-size:12px;color:#555;margin-top:4px;">' + ( mod.available ? '未开始' : '后续版本接入' ) + '</div>' +
+			'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-top:4px;">' +
+			'<div data-bake-status="' + mod.id + '" style="font-size:12px;color:#555;">' + ( mod.available ? '未开始' : '后续版本接入' ) + '</div>' +
+			'<div data-bake-elapsed="' + mod.id + '" style="font-size:12px;color:#777;white-space:nowrap;font-variant-numeric:tabular-nums;"></div>' +
+			'</div>' +
 			'</div>' +
 			'<button type="button" data-bake-start="' + mod.id + '"' + ( mod.available ? '' : ' disabled' ) + ' style="padding:6px 14px;cursor:' + ( mod.available ? 'pointer' : 'default' ) + ';white-space:nowrap;">' + ( mod.available ? '开始烘焙' : '后续功能' ) + '</button>' +
 			'</div>';
@@ -239,6 +293,7 @@ function openBakePanel( editor, options ) {
 			startBtn: panel.querySelector( '[data-bake-start="' + mod.id + '"]' ),
 			barEl: panel.querySelector( '[data-bake-bar="' + mod.id + '"]' ),
 			statusEl: panel.querySelector( '[data-bake-status="' + mod.id + '"]' ),
+			elapsedEl: panel.querySelector( '[data-bake-elapsed="' + mod.id + '"]' ),
 		};
 
 	}
@@ -269,6 +324,7 @@ function openBakePanel( editor, options ) {
 
 				row.barEl.style.width = '0%';
 				row.statusEl.textContent = '后续版本接入';
+				row.elapsedEl.textContent = '';
 				row.startBtn.disabled = true;
 				row.startBtn.textContent = '后续功能';
 				continue;
@@ -314,6 +370,24 @@ function openBakePanel( editor, options ) {
 				row.startBtn.textContent = '开始烘焙';
 				row.startBtn.disabled = false;
 				row.startBtn.removeAttribute( 'data-bake-cancel' );
+
+			}
+
+			if ( state.status === 'running' ) {
+
+				row.elapsedEl.textContent = '已耗时 ' + formatElapsed( state.elapsedMs );
+
+			} else if ( state.status === 'done' ) {
+
+				row.elapsedEl.textContent = state.elapsedMs > 0 ? '总耗时 ' + formatElapsed( state.elapsedMs ) : '';
+
+			} else if ( state.status === 'cancelled' || state.status === 'error' ) {
+
+				row.elapsedEl.textContent = state.elapsedMs > 0 ? '已耗时 ' + formatElapsed( state.elapsedMs ) : '';
+
+			} else {
+
+				row.elapsedEl.textContent = '';
 
 			}
 
@@ -375,6 +449,7 @@ function openBakePanel( editor, options ) {
 	}
 
 	activeBakePanelReset = onSceneClearedUI;
+	activeBakePanelRefresh = refresh;
 
 	function cancelPhysicsBake() {
 
@@ -400,6 +475,9 @@ function openBakePanel( editor, options ) {
 		state.message = '准备数据…';
 		state.result = null;
 		state.error = null;
+		state.startedAt = performance.now();
+		state.elapsedMs = 0;
+		startElapsedTimer();
 		refresh();
 
 		try {
@@ -586,6 +664,14 @@ function openBakePanel( editor, options ) {
 					state.worker = null;
 
 				}
+				// 固定本次实际耗时（完成/失败/取消），并停止计时器；之后界面显示最终耗时不再变化。
+				if ( state.startedAt !== null ) {
+
+					state.elapsedMs = Math.max( 0, performance.now() - state.startedAt );
+					state.startedAt = null;
+
+				}
+				stopElapsedTimer();
 				state.controller = null;
 				refresh();
 
@@ -625,6 +711,7 @@ function openBakePanel( editor, options ) {
 		if ( state.status === 'running' ) return;
 		if ( overlay.parentNode ) overlay.parentNode.removeChild( overlay );
 		if ( activeBakePanelReset === onSceneClearedUI ) activeBakePanelReset = null;
+		if ( activeBakePanelRefresh === refresh ) activeBakePanelRefresh = null;
 
 	} );
 
@@ -674,6 +761,9 @@ function openBakePanel( editor, options ) {
 		state.message = '';
 		state.result = null;
 		state.error = null;
+		state.startedAt = null;
+		state.elapsedMs = 0;
+		stopElapsedTimer();
 
 	}
 
